@@ -15,7 +15,7 @@ PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs th
 | Detection | YOLO26 (Ultralytics) at 1280 px, person + ball | boxes every frame |
 | Tracking | ByteTrack, 2 s lost-track buffer | stable player IDs |
 | Teams | K-means on shirt colour (grass pixels masked), voted per track | team A / team B / referees & keepers |
-| Pitch mapping | YOLO26-pose fine-tuned to 32 pitch landmarks → RANSAC homography, fused with ORB camera-motion tracking | image px → pitch metres (105 × 68 m) |
+| Pitch mapping | ORB camera-motion tracking + snapping the pitch template onto painted lines (robust least squares), with an optional YOLO26-pose landmark model as a gated extra input | image px → pitch metres (105 × 68 m) |
 | Physical stats | smoothed pitch tracks | speed (km/h), distance covered (m), heatmaps |
 | Possession & passes | nearest player to the ball, debounced; possession changes between team-mates | possession %, pass network |
 | Pressing | opponents within 5 m of the ball carrier | pressing actions, pressing heatmap |
@@ -25,11 +25,15 @@ The broadcast view also gets the pitch lines re-projected onto it (thin cyan lin
 
 ## How the pitch mapping stays stable
 
-Broadcast cameras pan and zoom all the time, and landmark detectors flicker. PitchSight uses a small complementary filter:
+Broadcast cameras pan and zoom all the time, and that is the hard part: a player box is only useful once you know where on the pitch it stands. PitchSight keeps a camera-to-pitch homography for every frame in three steps:
 
-1. **Landmarks:** the pose model finds up to 32 known pitch points (corners, box corners, centre circle). With 5+ confident points and a reprojection error under 1.5 m, it gives a fresh homography.
-2. **Camera motion:** ORB features on the grass and stands (players and overlays masked) give the frame-to-frame camera motion, which carries the last homography forward.
-3. **Fusion:** when both exist, the result is 75% motion + 25% landmarks, so it is smooth and still drift-free. A clip can also be seeded with a hand-picked calibration (`configs/*.json`).
+1. **Start:** the first frame is calibrated from 9 known pitch points (`configs/sample_clip_calib.json`), or by the landmark model when it is confident.
+2. **Follow the camera:** ORB features on the grass and stands (players and TV overlays masked out) give the frame-to-frame camera motion, which carries the homography forward.
+3. **Snap to the lines:** the white pitch lines are extracted (bright, unsaturated, thin, next to grass, players masked), turned into a distance map, and a small correction homography is solved so the projected pitch template (touchlines, halfway line, boxes, centre circle, penalty arcs) sits on the painted lines. This removes the drift that step 2 accumulates.
+
+On the sample clip this cuts the error after 30 seconds from **4.9 m to 0.5 m** (measured against a hand-calibrated last frame the pipeline never sees; see [`RESULTS.md`](RESULTS.md)).
+
+A fine-tuned YOLO26n-pose model for the 32 pitch landmarks is included (`weights/`). In v0.1 it was trained for only ~30 minutes on a CPU, so every landmark fix is **gated**: it is used only if it agrees with the tracked homography to within 3 m. Retraining it on a GPU at 1280 px is on the roadmap.
 
 ## Quick start
 
@@ -41,6 +45,7 @@ python scripts/train_pitch.py --data path/to/football-field-detection/data.yaml
 
 # 2. run on any clip
 python scripts/run.py my_clip.mp4 out.mp4 \
+    --calib configs/my_clip_calib.json \
     --pitch-model weights/pitch-keypoints-yolo26n.pt \
     --team-names "Red=FC Barcelona,White=Opponent"
 ```
@@ -53,12 +58,15 @@ Detections and the game state are cached in `cache/`, so re-rendering after a st
 pitchsight/
   pitch.py      # 32-landmark pitch model, homography, reprojection error
   camera.py     # ORB camera-motion estimation
+  lines.py      # snap the pitch template onto painted lines (drift correction)
   analysis.py   # tracking, teams, positions, speed, possession, passes, pressing, offside
   render.py     # broadcast + tactical board video
 scripts/
   cache_detections.py
   train_pitch.py
   run.py
+  eval_drift.py   # homography error vs a hand-calibrated check frame
+  make_assets.sh  # GIF, stills and LinkedIn cut from a render
 configs/        # optional hand calibration for a clip
 weights/        # fine-tuned pitch landmark model
 assets/         # demo video, GIF and stills
@@ -70,7 +78,7 @@ See [`RESULTS.md`](RESULTS.md) for the pitch-landmark training numbers and what 
 
 ## Honest limitations (v0.1)
 
-- **Camera cuts and replays** reset nothing yet; tracks and the homography assume one continuous wide shot.
+- **Camera cuts and replays** reset nothing yet; tracks and the homography assume one continuous wide shot, and a new clip needs its first frame calibrated with 9 points in a JSON file until the landmark model is retrained.
 - **Pass network** is inferred from possession changes, so a one-touch pass the ball detector misses is lost, and a tackle that keeps the ball within a team is not separated from a pass.
 - **Offside line** uses the deepest *visible* defender when the keeper is off screen; it is a visual guide, not a VAR-grade decision.
 - **Teams by colour** can mix up a goalkeeper or referee whose kit is close to a team colour.

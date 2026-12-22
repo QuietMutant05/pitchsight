@@ -14,7 +14,9 @@ import numpy as np
 from sklearn.cluster import KMeans
 
 from .camera import CameraMotion, propagate
-from .pitch import PITCH, estimate_homography, homography_is_sane, reprojection_error, to_pitch
+from .lines import refine as refine_with_lines
+from .pitch import (PITCH, estimate_homography, homography_disagreement, homography_is_sane,
+                    reprojection_error, to_pitch)
 
 TEAM_A, TEAM_B, OTHER = 0, 1, 2
 
@@ -142,7 +144,7 @@ def _blend(Ha: np.ndarray, Hb: np.ndarray, w_b: float) -> np.ndarray:
 
 def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                 kp_conf: float = 0.5, alpha_kp: float = 0.25, seed: dict | None = None,
-                max_frames: int | None = None) -> GameState:
+                max_frames: int | None = None, use_lines: bool = True) -> GameState:
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -181,9 +183,14 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         if kp is not None and kp.data.shape[0] > 0:
             k = kp.data[0].cpu().numpy()
             cand, n_in = estimate_homography(k, conf_thr=kp_conf)
-            if cand is not None and n_in >= 5 and homography_is_sane(cand, frame.shape) \
-                    and reprojection_error(cand, k, kp_conf) < 1.5:
-                H_kp = cand
+            if cand is not None and homography_is_sane(cand, frame.shape):
+                err = reprojection_error(cand, k, kp_conf)
+                if H_prop is not None:
+                    # gate: a landmark fix may only nudge the motion model, never jump it
+                    if n_in >= 5 and err < 1.0 and homography_disagreement(cand, H_prop, frame.shape) < 3.0:
+                        H_kp = cand
+                elif n_in >= 6 and err < 0.8:
+                    H_kp = cand
         if H_kp is not None and H_prop is not None:
             # complementary filter: camera motion is smooth, landmarks stop drift
             H = _blend(H_prop, H_kp, alpha_kp)
@@ -197,6 +204,12 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         else:
             H = last_H
             st.h_source.append("held")
+        if H is not None and use_lines:
+            H_ref, _, _ = refine_with_lines(H, frame, d_all)
+            if H_ref is not None and homography_is_sane(H_ref, frame.shape) \
+                    and homography_disagreement(H_ref, H, frame.shape) < 8.0:
+                H = H_ref
+                st.h_source[-1] += "+lines"
         last_H = H
         st.H.append(H)
         det = people[f]
@@ -252,18 +265,24 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         pos[t] = arr
         sp = np.full(n, np.nan, np.float32)
         dist = np.zeros(n, np.float32)
-        step = int(fps * 0.4)
+        step = int(fps * 1.0)
         total = 0.0
         for f in range(n):
             if f >= step and not np.isnan(arr[f, 0]) and not np.isnan(arr[f - step, 0]):
-                d = float(np.linalg.norm(arr[f] - arr[f - step]))
-                v = d / (step / fps) * 3.6
-                sp[f] = v if v < 36 else np.nan
+                v = float(np.linalg.norm(arr[f] - arr[f - step])) / (step / fps) * 3.6
+                sp[f] = v if v < 32 else np.nan  # faster than ~32 km/h over 1 s is a tracking error
             if f >= 1 and not np.isnan(arr[f, 0]) and not np.isnan(arr[f - 1, 0]):
                 dd = float(np.linalg.norm(arr[f] - arr[f - 1]))
-                if dd < 0.5:
+                if dd < 0.4:
                     total += dd
             dist[f] = total
+        # median over 1 s removes single-frame spikes from ID switches
+        valid = ~np.isnan(sp)
+        if valid.sum() > 3:
+            idx = np.where(valid)[0]
+            vals = sp[idx]
+            half = int(fps * 0.5)
+            sp[idx] = [np.median(vals[max(0, i - half): i + half + 1]) for i in range(len(vals))]
         st.speed[t] = sp
         st.distance[t] = dist
 
@@ -277,22 +296,30 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
     # ---------------- ball ----------------
     log("ball")
     ball_img = np.full((n, 2), np.nan, np.float32)
-    prev = None
+    prev, prev_f = None, -999
     for f in range(n):
         b = balls[f]
-        if len(b) == 0:
+        if len(b) == 0 or st.H[f] is None:
             continue
         cx = (b[:, 0] + b[:, 2]) / 2
         cy = (b[:, 1] + b[:, 3]) / 2
         size = np.maximum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1])
-        ok = size < 40
-        if prev is not None:
-            ok &= np.hypot(cx - prev[0], cy - prev[1]) < 120
+        on = PITCH.contains(to_pitch(st.H[f], np.stack([cx, cy], 1)), margin=2.0)
+        ok = (size < 40) & on
         if not ok.any():
             continue
-        j = int(np.argmax(np.where(ok, b[:, 4], -1)))
+        if prev is not None and f - prev_f <= int(fps * 0.5):
+            # stay with the ball we were following: allow ~25 px of travel per frame
+            dist = np.hypot(cx - prev[0], cy - prev[1])
+            near = ok & (dist < 25 * (f - prev_f) + 30)
+            if near.any():
+                j = int(np.argmin(np.where(near, dist, 1e9)))
+            else:
+                continue
+        else:
+            j = int(np.argmax(np.where(ok, b[:, 4], -1)))
         ball_img[f] = (cx[j], cy[j])
-        prev = ball_img[f]
+        prev, prev_f = ball_img[f], f
     # interpolate short gaps
     valid = np.where(~np.isnan(ball_img[:, 0]))[0]
     for a, bb in zip(valid[:-1], valid[1:]):
@@ -321,7 +348,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
             d = np.linalg.norm(foot - ball_img[f]) / max(1.0, (y2 - y1))
             if d < bd:
                 best, bd = p["id"], d
-        if bd < 0.7:
+        if bd < 1.0:
             raw_owner[f] = best
     # debounce: an owner must hold for >= 3 frames
     owner = np.full(n, -1, int)

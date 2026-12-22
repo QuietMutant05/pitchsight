@@ -84,7 +84,15 @@ def reprojection_error(H: np.ndarray, keypoints: np.ndarray, conf_thr: float = 0
     if mask.sum() == 0:
         return float("inf")
     proj = to_pitch(H, keypoints[mask, :2])
-    return float(np.linalg.norm(proj - PITCH.vertices[mask], axis=1).mean())
+    return float(np.median(np.linalg.norm(proj - PITCH.vertices[mask], axis=1)))
+
+
+def homography_disagreement(Ha: np.ndarray, Hb: np.ndarray, frame_shape) -> float:
+    """Mean distance in metres between where two homographies put a grid of lower-frame pixels."""
+    h, w = frame_shape[:2]
+    xs, ys = np.meshgrid(np.linspace(0.1 * w, 0.9 * w, 5), np.linspace(0.35 * h, 0.85 * h, 4))
+    grid = np.stack([xs.ravel(), ys.ravel()], 1).astype(np.float32)
+    return float(np.linalg.norm(to_pitch(Ha, grid) - to_pitch(Hb, grid), axis=1).mean())
 
 
 def to_pitch(H: np.ndarray, pts: np.ndarray) -> np.ndarray:

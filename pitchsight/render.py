@@ -205,6 +205,11 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
         b, g, r = tcol[k]
         if max(b, g, r) < 90:
             tcol[k] = tuple(min(255, int(v * 2 + 40)) for v in tcol[k])
+    hcol = {}
+    for k in (TEAM_A, TEAM_B):
+        b, g, r = tcol[k]
+        hsv = cv2.cvtColor(np.uint8([[tcol[k]]]), cv2.COLOR_BGR2HSV)[0, 0]
+        hcol[k] = (255, 190, 90) if hsv[1] < 50 else tcol[k]   # white kit -> sky blue heat
     tname = {TEAM_A: color_name(st.team_colors.get(TEAM_A, (255, 255, 255))),
              TEAM_B: color_name(st.team_colors.get(TEAM_B, (0, 255, 0)))}
     if tname[TEAM_A] == tname[TEAM_B]:
@@ -371,6 +376,10 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
         # ---------------- stats card ----------------
         sy0 = BY + 404 + 46
         _panel(canvas, RX, sy0, RW, BY + BH + 14 + small_h - sy0, "MATCH STATS  ·  this clip", texts)
+        team_km = {TEAM_A: 0.0, TEAM_B: 0.0}
+        for k, tm in team_of.items():
+            if tm in team_km and k in st.distance:
+                team_km[tm] += float(st.distance[k][f]) / 1000.0
         tot = max(1, poss[TEAM_A] + poss[TEAM_B])
         pa = poss[TEAM_A] / tot
         bar_y = sy0 + 62
@@ -383,6 +392,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             ("Possession", f"{round(100 * pa)}%", f"{100 - round(100 * pa)}%"),
             ("Passes", str(pass_count[TEAM_A]), str(pass_count[TEAM_B])),
             ("Pressing actions", str(press_events[TEAM_A]), str(press_events[TEAM_B])),
+            ("Distance (km)", f"{team_km[TEAM_A]:.2f}", f"{team_km[TEAM_B]:.2f}"),
         ]
         yy = bar_y + 26
         for name, va, vb in rows_txt:
@@ -412,18 +422,24 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
 
         # ---------------- bottom panels ----------------
         py0 = BY + BH + 14
-        titles = ["HEATMAP  ·  both teams", "PRESSING MAP  ·  where each team pressed", "PASS NETWORK  ·  cumulative"]
+        titles = ["HEATMAP", "PRESSING MAP", "PASS NETWORK  ·  avg positions + passes"]
         for i, t in enumerate(titles):
             px0 = BX + i * (small_w + 14)
             _panel(canvas, px0, py0, small_w, small_h, t, texts)
+        for i in range(2):
+            px0 = BX + i * (small_w + 14)
+            for j, k in enumerate((TEAM_A, TEAM_B)):
+                cx = px0 + small_w - 120 + j * 60
+                cv2.circle(canvas, (cx, py0 + 16), 5, hcol[k], -1, cv2.LINE_AA)
+                texts.append((cx + 9, py0 + 8, tname[k][:7], F_S, MUTED))
         # heatmap
         hm = small.base.copy()
         hm = (hm * 0.6).astype(np.uint8)
-        hm = _two_team_heat(hm, [heat[TEAM_A], heat[TEAM_B]], [tcol[TEAM_A], tcol[TEAM_B]], small, 0.8)
+        hm = _two_team_heat(hm, [heat[TEAM_A], heat[TEAM_B]], [hcol[TEAM_A], hcol[TEAM_B]], small, 0.85)
         _blit(canvas, hm, BX + 4, py0 + 28)
         # pressing map
         pm = (small.base.copy() * 0.6).astype(np.uint8)
-        pm = _two_team_heat(pm, [press_heat[TEAM_A], press_heat[TEAM_B]], [tcol[TEAM_A], tcol[TEAM_B]], small, 0.9)
+        pm = _two_team_heat(pm, [press_heat[TEAM_A], press_heat[TEAM_B]], [hcol[TEAM_A], hcol[TEAM_B]], small, 0.9)
         _blit(canvas, pm, BX + small_w + 14 + 4, py0 + 28)
         # pass network
         pn = (small.base.copy() * 0.6).astype(np.uint8)
@@ -445,7 +461,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
         # ---------------- header / footer ----------------
         texts.append((BX, 16, "PITCHSIGHT", F_TITLE, WHITE))
         texts.append((BX + 236, 22, "one broadcast camera  →  a full tactical board", F_SUB, MUTED))
-        texts.append((BX + 236, 44, "YOLO26 detection · ByteTrack · learned pitch homography · pressing · passes · offside", F_S, MUTED))
+        texts.append((BX + 236, 44, "YOLO26 detection · ByteTrack · camera tracking + line-snapped homography · pressing · passes · offside", F_S, MUTED))
         t = f / st.fps
         texts.append((RX + RW - 120, 22, f"{int(t // 60):02d}:{t % 60:04.1f}", F_BIG, GOLD))
         if title_note:
