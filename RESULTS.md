@@ -45,7 +45,7 @@ On the sample clip it still mislabels landmarks across halves (for example placi
 | Possession (white / green) | 50% / 50% of owned frames |
 | Passes detected | 4 |
 | Frames with pressing (opponent within 5 m of carrier) | 275 |
-| Top sprint (1 s window, median-filtered) | 25.6 km/h |
+| Top sprint (1 s window, median-filtered) | 26.6 km/h |
 | Distance per outfield player | median 146 m per minute (23 players seen 10 s or longer), above typical full-match averages of roughly 110 to 120 m, partly from leftover position jitter |
 
 ## Jersey numbers
@@ -55,6 +55,10 @@ Only 1.3% of player boxes in the clip are 100 px or taller, the minimum the read
 ## AI analyst captions
 
 The clip splits into 5 phases of play. Captions in the demo come from the template writer, because no Claude API credentials were set where it was rendered; with credentials, `commentary.py` sends the same measured facts to `claude-opus-5-6`. The Claude path has not been run yet.
+
+## Ask the match
+
+The match index for the 30 s clip is 7.9 KB of JSON and takes about 1 s to build. It holds 7 pressing spells (2 won the ball back, 4 broken, 1 still running when the clip ends), 4 passes, 1 sprint over 25 km/h and the highest and deepest line for each team. The rule-based answerer returned a timestamped answer that matches the index for all 14 test questions (one of them, "Who scored?", correctly says the data can't answer). Answers are only as right as the tracking under them. The Claude path is tested with a mocked reply only. Answers and moments for the sample clip: `assets/demo_index.json`.
 
 ## Known gaps
 

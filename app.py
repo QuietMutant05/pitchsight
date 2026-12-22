@@ -24,6 +24,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from cache_detections import detect_video  # noqa: E402
 from pitchsight.analysis import build_state  # noqa: E402
+from pitchsight.ask import ask, build_index, cut_moment, still_at  # noqa: E402
 from pitchsight.commentary import commentary  # noqa: E402
 from pitchsight.render import render, team_display_names  # noqa: E402
 
@@ -89,7 +90,36 @@ def analyse(video, team_names_text, progress=gr.Progress()):
         "processing_seconds": round(time.time() - t0),
     }
     caption = "\n".join(f"{t:4.1f}s  {line}" for t, line in lines)
-    return out, caption, json.dumps(summary, indent=2, default=str)
+    index = build_index(st, tnames)
+    return out, caption, json.dumps(summary, indent=2, default=str), index, out
+
+
+EXAMPLES = [
+    "When did the press break?",
+    "Did any press win the ball back?",
+    "Who was the fastest player?",
+    "How high was the defensive line?",
+    "Who controlled the space?",
+    "When did the ball change hands?",
+]
+
+
+def ask_match(question, index, board):
+    if not index:
+        raise gr.Error("Analyse a clip first, then ask about it.")
+    r = ask(question, index, log=lambda *_: None)
+    lines = [r["answer"]]
+    if r["moments"]:
+        lines.append("")
+        lines += [f"- **{m['t']:.1f} s**: {m['label']}" for m in r["moments"]]
+    lines.append(f"\n<sub>Answered by {'Claude from the tracking data' if r['source'] == 'claude' else 'the built-in rules (no Claude key set)'}.</sub>")
+    clip = still = None
+    if r["moments"] and board:
+        t = r["moments"][0]["t"]
+        d = os.path.dirname(board)
+        clip = cut_moment(board, t, os.path.join(d, f"moment_{t:.1f}.mp4"))
+        still = still_at(board, t, os.path.join(d, f"moment_{t:.1f}.jpg"))
+    return "\n".join(lines), clip, still
 
 
 with gr.Blocks(title="PitchSight") as demo:
@@ -110,7 +140,21 @@ with gr.Blocks(title="PitchSight") as demo:
             video_out = gr.Video(label="Tactical board")
             captions = gr.Textbox(label="AI analyst", lines=6)
             stats = gr.Code(label="Summary", language="json")
-    run.click(analyse, [video_in, names_in], [video_out, captions, stats])
+    index_state, board_state = gr.State(None), gr.State(None)
+    gr.Markdown("## Ask the match\nAsk a question in plain English. The answer comes from the tracking data, "
+                "with the moment it refers to cut from the board.")
+    with gr.Row():
+        with gr.Column(scale=1):
+            question = gr.Textbox(label="Your question", placeholder="When did the press break?")
+            ask_btn = gr.Button("Ask", variant="primary")
+            gr.Examples(EXAMPLES, inputs=question)
+            answer = gr.Markdown()
+        with gr.Column(scale=1):
+            moment_clip = gr.Video(label="The moment")
+            moment_still = gr.Image(label="Still", type="filepath")
+    run.click(analyse, [video_in, names_in], [video_out, captions, stats, index_state, board_state])
+    ask_btn.click(ask_match, [question, index_state, board_state], [answer, moment_clip, moment_still])
+    question.submit(ask_match, [question, index_state, board_state], [answer, moment_clip, moment_still])
 
 if __name__ == "__main__":
     demo.queue(max_size=8).launch()

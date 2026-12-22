@@ -94,6 +94,9 @@ def main():
     with open(side + "_commentary.json", "w") as fh:
         json.dump({"source": source, "lines": lines,
                    "phases": [{k: v for k, v in p.items() if not k.startswith("_")} for p in phases]}, fh, indent=2)
+    from pitchsight.ask import build_index
+    with open(side + "_index.json", "w") as fh:  # for scripts/ask.py ("ask the match")
+        json.dump(build_index(st, tnames), fh, indent=1)
     render(a.video, st, tmp, title_note=a.note, credit=a.credit, start=a.start, end=a.end, log=log, team_names=names,
            jersey=jersey, roster=roster, commentary=lines)
     subprocess.check_call(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-c:v", "libx264", "-crf", "21",

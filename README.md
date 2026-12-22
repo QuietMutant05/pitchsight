@@ -2,7 +2,7 @@
 
 **One broadcast football camera → a full tactical board.**
 
-PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs the game state on a top-down pitch. Every player is detected, tracked and assigned to a team, the camera view is mapped to real pitch metres **with no manual calibration**, and the system draws live tactics on top: **pitch control**, a **pressing map**, a **pass network** and the **offside line**, plus speed, distance, heatmaps and an **AI analyst caption** for each phase of play. A Gradio app (`app.py`) lets anyone upload a clip and get the board back.
+PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs the game state on a top-down pitch. Every player is detected, tracked and assigned to a team, the camera view is mapped to real pitch metres **with no manual calibration**, and the system draws live tactics on top: **pitch control**, a **pressing map**, a **pass network** and the **offside line**, plus speed, distance, heatmaps and an **AI analyst caption** for each phase of play. Then you can **ask the match** questions in plain English ("When did Green's press break?") and get an answer from the tracking data with the moment cut from the video. A Gradio app (`app.py`) lets anyone upload a clip, get the board back and ask about it.
 
 ![PitchSight demo](assets/demo.gif)
 
@@ -22,9 +22,36 @@ PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs th
 | Offside line | second-last defender of the team without the ball | live line on the broadcast and the board |
 | Pitch control | time-to-intercept race to every 1.5 m cell (reaction time + run at top speed, current velocity), scored only on the part of the pitch the camera sees | which team owns each zone, space controlled % |
 | AI analyst | phases of play cut from possession; measured facts per phase sent to Claude (`claude-opus-5-6`), which writes one caption each; template captions when no API key is set | a caption bar on the broadcast, `*_commentary.json` |
+| Ask the match | a match index (summary, timestamped events: possession won, passes, pressing spells and how each ended, sprints, highest/deepest line; one row per second) built from the game state; Claude answers questions from it and cites timestamps; rule-based answers when no API key is set | an answer, the moments it used, a clip and still of the moment |
 | Jersey numbers | EasyOCR on the shirt region of tall-enough boxes, voted per track; optional roster CSV for names | `#8` or a name instead of a track ID |
 
 The broadcast view also gets the pitch lines re-projected onto it (thin cyan lines), which is the quickest way to see that the camera-to-pitch mapping is right.
+
+## Ask the match
+
+![Ask the match](assets/ask_the_match.jpg)
+
+After a clip is analysed, PitchSight builds a small **match index** from the game state (`pitchsight/ask.py`): a summary, a timestamped event list and one row per second. Questions are answered from that index only, and every answer cites the moments it used, so you can jump to them and check by eye. The app cuts a 5-second clip and a still of the first moment from the tactical board.
+
+Real answers on the sample clip (rule-based answerer, no API key):
+
+| Question | Answer |
+| --- | --- |
+| When did Green's press break? | At 14.6 s: White passed out of it after a 1.1 s Green press with up to 3 players in the middle third, centre. 2 other presses were broken too. |
+| Did any press win the ball back? | 2 of 7 presses won the ball back, first at 26.0 s. |
+| Who was the fastest player? | The fastest reading was 26.6 km/h by a Green player (track 72) at 18.8 s. |
+| How high was White's defensive line? | White's line was highest at 22.1 s, 70.5 m from their own goal (average 51.4 m). |
+| Who controlled the space? | White controlled 56% of the visible space on average, peaking at 68% around 5.0 s. |
+| When did White lose the ball? | The clean turnovers were at 16.8 s, 24.1 s and 29.0 s (Green won it each time). |
+| Who scored? | Goals, shots, fouls and set pieces aren't in the tracking data, so I can't answer that. |
+
+```bash
+python scripts/run.py my_clip.mp4 out/board.mp4          # also writes out/board_index.json
+python scripts/ask.py out/board_index.json "When did the press break?" --video out/board.mp4
+python scripts/ask.py assets/demo_index.json "Who controlled the space?"   # try it on the sample clip
+```
+
+**What needs a key.** With Claude credentials (`ant auth login` or `ANTHROPIC_API_KEY`), the whole index goes to Claude (`claude-opus-5-6`), which answers any phrasing in one or two sentences, uses only the measured facts, says when the data can't answer and returns the timestamps it used (checked against the clip length). Without a key, a rule-based answerer covers the common question types: pressing (biggest press, when a press broke, presses that won the ball), passes, possession, turnovers, speed, distance, the defensive/offside line and space controlled. Everything else, including the clips and stills, works without a key. The Claude path is unit-tested with a mocked API reply but has not been run against the live API yet.
 
 ## How the pitch mapping works (no clicks)
 
@@ -74,6 +101,7 @@ pitchsight/
   autocalib.py  # automatic pitch calibration by camera-model search
   pitch_control.py  # time-to-intercept pitch control
   commentary.py # phases of play + AI analyst captions (Claude, template fallback)
+  ask.py        # "ask the match": match index, Q&A (Claude, rule fallback), moment clips
   jersey.py     # shirt-number OCR voted per track, roster names
   analysis.py   # tracking, teams, positions, speed, possession, passes, pressing, offside
   render.py     # broadcast + tactical board video
@@ -83,6 +111,7 @@ scripts/
   cache_detections.py
   train_pitch.py
   run.py
+  ask.py          # ask the match from the command line
   eval_drift.py   # homography error vs a hand-calibrated check frame
   make_assets.sh  # GIF, stills and LinkedIn cut from a render
 configs/        # optional hand calibration for a clip
@@ -102,6 +131,7 @@ See [`RESULTS.md`](RESULTS.md) for the pitch-landmark training numbers and what 
 - **Pitch control** only counts players on screen, and uses a fixed reaction time and top speed for everyone.
 - **Offside line** uses the deepest *visible* defender when the keeper is off screen; it is a visual guide, not a VAR decision.
 - **AI captions** only see the measured facts, so they are as good as the tracking under them.
+- **Ask the match** answers from the same facts, so it can't see goals, shots, fouls or shirt numbers, and "track 72" is a tracker ID, not a player. The rule-based answerer only knows the question types listed above; anything else gets the clip summary.
 - The detector is pretrained (COCO), not yet fine-tuned on football.
 
 ## Roadmap
