@@ -4,6 +4,8 @@
 
 PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs the game state on a top-down pitch. Every player is detected, tracked and assigned to a team, the camera view is mapped to real pitch metres **with no manual calibration**, and the system draws live tactics on top: **pitch control**, a **pressing map**, a **pass network** and the **offside line**, plus speed, distance, heatmaps and an **AI analyst caption** for each phase of play. Then you can **ask the match** questions in plain English ("When did Green's press break?") and get an answer from the tracking data with the moment cut from the video. A Gradio app (`app.py`) lets anyone upload a clip, get the board back and ask about it.
 
+**[Live demo](https://quietmutant05.github.io/demos/pitchsight/)** · **[Try it on your own clip in Google Colab](https://colab.research.google.com/github/QuietMutant05/pitchsight/blob/main/notebooks/try_your_clip.ipynb)**
+
 ![PitchSight demo](assets/demo.gif)
 
 > Full-quality demo: [`assets/demo.mp4`](assets/demo.mp4)
@@ -114,6 +116,7 @@ scripts/
   ask.py          # ask the match from the command line
   eval_drift.py   # homography error vs a hand-calibrated check frame
   make_assets.sh  # GIF, stills and LinkedIn cut from a render
+notebooks/      # Colab notebook: run PitchSight on your own clip
 configs/        # optional hand calibration for a clip
 weights/        # fine-tuned pitch landmark model
 assets/         # demo video, GIF and stills
