@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,10 @@ from cache_detections import detect_video  # noqa: E402
 from pitchsight.analysis import build_state  # noqa: E402
 from pitchsight.ask import ask, build_index, cut_moment, still_at  # noqa: E402
 from pitchsight.commentary import commentary  # noqa: E402
+from pitchsight.focus import all_reports, describe, pick_player  # noqa: E402
+from pitchsight.playbook import as_text, build_playbook  # noqa: E402
 from pitchsight.render import render, team_display_names  # noqa: E402
+from pitchsight.render_focus import focus_clip, label  # noqa: E402
 
 MAX_SECONDS = 12
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -91,7 +95,26 @@ def analyse(video, team_names_text, progress=gr.Progress()):
     }
     caption = "\n".join(f"{t:4.1f}s  {line}" for t, line in lines)
     index = build_index(st, tnames)
-    return out, caption, json.dumps(summary, indent=2, default=str), index, out
+    reports = all_reports(st, tnames)
+    state = os.path.join(workdir, "state.pkl")
+    with open(state, "wb") as fh:
+        pickle.dump({"st": st, "names": tnames, "reports": reports, "clip": clip}, fh)
+    first = pick_player(reports)
+    players = gr.update(choices=[label(r) for r in reports], value=label(first) if first else None)
+    book = as_text(build_playbook(st, tnames, index, reports))
+    return out, caption, json.dumps(summary, indent=2, default=str), index, out, players, state, book
+
+
+def follow(choice, state):
+    if not state or not choice:
+        raise gr.Error("Analyse a clip first, then pick a player.")
+    with open(state, "rb") as fh:          # written by analyse() in this session's own temp folder
+        d = pickle.load(fh)
+    r = next(r for r in d["reports"] if label(r) == choice)
+    out = focus_clip(d["clip"], d["st"], r, os.path.join(os.path.dirname(state), f"focus_{r['id']}.mp4"), d["names"],
+                     "Rendered with PitchSight")
+    text = "\n".join(f"- {describe(q)}" for q in r["runs"]) or "No run in this clip (15 km/h or more for at least a second)."
+    return out, text
 
 
 EXAMPLES = [
@@ -152,7 +175,21 @@ with gr.Blocks(title="PitchSight") as demo:
         with gr.Column(scale=1):
             moment_clip = gr.Video(label="The moment")
             moment_still = gr.Image(label="Still", type="filepath")
-    run.click(analyse, [video_in, names_in], [video_out, captions, stats, index_state, board_state])
+    focus_state = gr.State(None)
+    gr.Markdown("## Follow one player\nPick a player to see their longest run up close: path, speed, the nearest defender and "
+                "the space around the finish. Numbers are tracker IDs, not shirt numbers.")
+    with gr.Row():
+        with gr.Column(scale=1):
+            player = gr.Dropdown(label="Player", choices=[])
+            focus_btn = gr.Button("Follow", variant="primary")
+            focus_text = gr.Markdown()
+        with gr.Column(scale=2):
+            focus_video = gr.Video(label="Player focus")
+    gr.Markdown("## Team playbook\nWhat each team did in this clip, with the number of examples behind every line.")
+    book_text = gr.Textbox(label="Playbook", lines=18)
+    run.click(analyse, [video_in, names_in],
+              [video_out, captions, stats, index_state, board_state, player, focus_state, book_text])
+    focus_btn.click(follow, [player, focus_state], [focus_video, focus_text])
     ask_btn.click(ask_match, [question, index_state, board_state], [answer, moment_clip, moment_still])
     question.submit(ask_match, [question, index_state, board_state], [answer, moment_clip, moment_still])
 

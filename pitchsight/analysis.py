@@ -52,8 +52,11 @@ class Tracked:
         return len(self.tracker_id)
 
 
-def track_people(dets: np.ndarray, n_frames: int, fps: float):
-    """dets rows: frame, x1, y1, x2, y2, conf, is_ball. Returns per-frame tracked people and raw balls."""
+def track_people(dets: np.ndarray, n_frames: int, fps: float, grow: float = 0.0):
+    """dets rows: frame, x1, y1, x2, y2, conf, is_ball. Returns per-frame tracked people and raw balls.
+
+    grow > 0 enlarges the boxes while they are matched: on a full-pitch view a player is
+    a dozen pixels wide, so one stride leaves no overlap with the last frame."""
     from types import SimpleNamespace
 
     from ultralytics.trackers.byte_tracker import BYTETracker
@@ -66,7 +69,15 @@ def track_people(dets: np.ndarray, n_frames: int, fps: float):
         d = dets[dets[:, 0] == f]
         p = d[d[:, 6] == 0]
         b = d[d[:, 6] == 1]
+        if grow and len(p):
+            p = p.copy()
+            gw, gh = grow * (p[:, 3] - p[:, 1]), 0.5 * grow * (p[:, 4] - p[:, 2])
+            p[:, 1:5] += np.stack([-gw, -gh, gw, gh], 1)
         out = tracker.update(_Boxes(p[:, 1:5], p[:, 5]) if len(p) else _Boxes(np.zeros((0, 4)), np.zeros(0)))
+        if grow and len(out):
+            out = out.copy()
+            bw, bh = (out[:, 2] - out[:, 0]) / (1 + 2 * grow), (out[:, 3] - out[:, 1]) / (1 + grow)
+            out[:, :4] += np.stack([grow * bw, 0.5 * grow * bh, -grow * bw, -0.5 * grow * bh], 1)
         if len(out):
             people.append(Tracked(out[:, :4].astype(np.float32), out[:, 4].astype(int)))
         else:
@@ -119,6 +130,7 @@ class GameState:
     h_source: list = field(default_factory=list)          # per frame: where H came from
     calib_log: list = field(default_factory=list)         # automatic calibration attempts
     defends_left: dict = field(default_factory=dict)      # team -> bool
+    splits: list = field(default_factory=list)            # (frame, old id, new id): an ID that changed shirts
     speed: dict = field(default_factory=dict)             # id -> (n,) km/h or nan
     distance: dict = field(default_factory=dict)          # id -> (n,) cumulative m
 
@@ -138,6 +150,73 @@ def _smooth_series(xy: np.ndarray, win: int = 9) -> np.ndarray:
     return out
 
 
+def split_teams(feats: dict, core: set | None = None, light: float = 0.3, gap: float = 18.0):
+    """feats: track -> [(frame, Lab + BGR colour)]. Returns [(track, frame, team)] and {team: BGR}.
+
+    Shirt readings are grouped by hue, with brightness counting for little, because sun, shade and
+    distance change how bright a shirt looks but not its colour. Single readings are grouped, not
+    whole tracks, since a track that swapped players would average two teams into a third. The two
+    groups seen most are the teams; keepers and officials fall in neither. `core` limits which
+    tracks define the groups, so a row of people along the touchline can't become a team."""
+    w = np.array([light, 1.0, 1.0])
+    # a running median over 7 readings (about a second) steadies the colour of a player who is a few pixels wide
+    calm = {}
+    for t, fs in feats.items():
+        c = np.array([fe[:3] for _, fe in fs]) * w
+        calm[t] = np.array([np.median(c[max(0, i - 3):i + 4], axis=0) for i in range(len(c))])
+    pool = np.concatenate([c for t, c in calm.items() if core is None or t in core] or [np.zeros((0, 3))])
+    if len(pool) < 6:
+        raise ValueError("too few shirts were seen to tell the teams apart")
+    km = KMeans(n_clusters=min(8, len(pool)), n_init=5, random_state=0).fit(pool)
+    size = np.bincount(km.labels_, minlength=km.n_clusters)
+    lab = np.arange(km.n_clusters)
+    mid = km.cluster_centers_
+    while True:                                    # join the closest pair of groups until all are `gap` apart
+        ks = sorted(set(lab))
+        c = {k: np.average(mid[lab == k], axis=0, weights=size[lab == k]) for k in ks}
+        pairs = [(np.linalg.norm(c[i] - c[j]), i, j) for i in ks for j in ks if i < j]
+        if not pairs or min(pairs)[0] >= gap:
+            break
+        _, i, j = min(pairs)
+        lab[lab == j] = i
+    groups = sorted(c, key=lambda k: -size[lab == k].sum())
+    if len(groups) < 2:
+        raise ValueError("only one shirt colour was found, so the teams can't be told apart")
+    # the plainer shirt (white, grey, black) is always team A, so the order doesn't flip between runs
+    groups[:2] = sorted(groups[:2], key=lambda k: np.hypot(*(c[k][1:] - 128)))
+    centres = np.array([c[k] for k in groups])
+    rows, team, bgr = [], [], []
+    for t, fs in feats.items():
+        for (g, fe), q in zip(fs, calm[t]):
+            k = int(np.argmin(np.linalg.norm(centres - q, axis=1)))
+            rows.append((t, g, min(k, OTHER)))
+            team.append(min(k, OTHER))
+            bgr.append(fe[3:6])
+    team, bgr = np.array(team), np.array(bgr)
+    colours = {tm: tuple(int(v) for v in np.median(bgr[team == tm], axis=0)) for tm in (TEAM_A, TEAM_B, OTHER) if (team == tm).any()}
+    return rows, colours
+
+
+def shirt_changes(seen: list, k: int = 7) -> list[int]:
+    """Frames, last first, where a track switches from one team's shirt to the other's for good.
+
+    seen: [(frame, team)] in time order, one reading every third frame. A switch counts when at
+    least 75% of the `k` readings before it show one team and 75% of the `k` after it the other.
+    Readings are counted, not seconds, so a swap across a gap in the track is caught as well."""
+    s = [(f, t) for f, t in seen if t in (TEAM_A, TEAM_B)]
+    b = np.array([t == TEAM_B for _, t in s], float)
+    cuts = []
+    for i in range(3, len(s) - 2):
+        before, after = b[max(0, i - k):i].mean(), b[i:i + k].mean()
+        if min(before, after) <= 0.25 and max(before, after) >= 0.75:
+            cuts.append((abs(after - before), i))
+    out = []
+    for _, i in sorted(cuts, reverse=True):          # strongest first, one cut per neighbourhood
+        if all(abs(i - j) >= k for j in out):
+            out.append(i)
+    return [s[i][0] for i in sorted(out, reverse=True)]
+
+
 def _blend(Ha: np.ndarray, Hb: np.ndarray, w_b: float) -> np.ndarray:
     Ha = Ha / Ha[2, 2]
     Hb = Hb / Hb[2, 2]
@@ -146,7 +225,10 @@ def _blend(Ha: np.ndarray, Hb: np.ndarray, w_b: float) -> np.ndarray:
 
 def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                 kp_conf: float = 0.5, alpha_kp: float = 0.25, seed: dict | None = None,
-                max_frames: int | None = None, use_lines: bool = True, auto: bool = True) -> GameState:
+                max_frames: int | None = None, use_lines: bool = True, auto: bool = True,
+                fixed=None) -> GameState:
+    """fixed: a homography or PanoramaCamera for a camera that never moves; it is used for every
+    frame, so nothing is searched for or followed."""
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -157,7 +239,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
     st = GameState(fps=fps, n_frames=n, frame_shape=(Hh, W, 3))
 
     log("tracking")
-    people, balls = track_people(dets, n, fps)
+    people, balls = track_people(dets, n, fps, grow=0.5 if fixed is not None else 0.0)
 
     log("homography + colours")
     feats = defaultdict(list)       # track id -> list of colour features
@@ -171,65 +253,69 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         ok, frame = cap.read()
         if not ok:
             break
-        d_all = dets[(dets[:, 0] == f) & (dets[:, 6] == 0)][:, 1:5]
-        M = cam.step(frame, d_all)
-        H_prop = None
-        if last_H is not None and M is not None:
-            H_prop = propagate(last_H, M)
-            if not homography_is_sane(H_prop, frame.shape):
-                H_prop = None
-        H_auto = None
-        if H_prop is None:
-            held_run += 1
+        if fixed is not None:
+            H = fixed
+            st.h_source.append("fixed camera")
         else:
-            held_run = 0
-        # no calibration yet (start of clip) or the camera view was lost (a cut): find the pitch automatically
-        if auto and seed is None and (last_H is None or held_run >= 3) and f >= next_auto_try:
-            H_auto, info = auto_calibrate(frame, d_all, pitch_model)
-            info.pop("H", None)
-            st.calib_log.append((f, info))
-            log(f"  auto-calibration at frame {f}: {'ok' if H_auto is not None else 'not yet'} {info}")
-            if H_auto is None:
-                next_auto_try = f + int(fps * 0.4)
-        H_kp = None
-        kp = pitch_model.predict(frame, imgsz=640, conf=0.25, verbose=False)[0].keypoints if pitch_model else None
-        if seed is not None and f == seed["frame"]:
-            H_kp = seed["H"]
-            kp = None
-        if kp is not None and kp.data.shape[0] > 0:
-            k = kp.data[0].cpu().numpy()
-            cand, n_in = estimate_homography(k, conf_thr=kp_conf)
-            if cand is not None and homography_is_sane(cand, frame.shape):
-                err = reprojection_error(cand, k, kp_conf)
-                if H_prop is not None:
-                    # gate: a landmark fix may only nudge the motion model, never jump it
-                    if n_in >= 5 and err < 1.0 and homography_disagreement(cand, H_prop, frame.shape) < 3.0:
+            d_all = dets[(dets[:, 0] == f) & (dets[:, 6] == 0)][:, 1:5]
+            M = cam.step(frame, d_all)
+            H_prop = None
+            if last_H is not None and M is not None:
+                H_prop = propagate(last_H, M)
+                if not homography_is_sane(H_prop, frame.shape):
+                    H_prop = None
+            H_auto = None
+            if H_prop is None:
+                held_run += 1
+            else:
+                held_run = 0
+            # no calibration yet (start of clip) or the camera view was lost (a cut): find the pitch automatically
+            if auto and seed is None and (last_H is None or held_run >= 3) and f >= next_auto_try:
+                H_auto, info = auto_calibrate(frame, d_all, pitch_model)
+                info.pop("H", None)
+                st.calib_log.append((f, info))
+                log(f"  auto-calibration at frame {f}: {'ok' if H_auto is not None else 'not yet'} {info}")
+                if H_auto is None:
+                    next_auto_try = f + int(fps * 0.4)
+            H_kp = None
+            kp = pitch_model.predict(frame, imgsz=640, conf=0.25, verbose=False)[0].keypoints if pitch_model else None
+            if seed is not None and f == seed["frame"]:
+                H_kp = seed["H"]
+                kp = None
+            if kp is not None and kp.data.shape[0] > 0:
+                k = kp.data[0].cpu().numpy()
+                cand, n_in = estimate_homography(k, conf_thr=kp_conf)
+                if cand is not None and homography_is_sane(cand, frame.shape):
+                    err = reprojection_error(cand, k, kp_conf)
+                    if H_prop is not None:
+                        # gate: a landmark fix may only nudge the motion model, never jump it
+                        if n_in >= 5 and err < 1.0 and homography_disagreement(cand, H_prop, frame.shape) < 3.0:
+                            H_kp = cand
+                    elif n_in >= 6 and err < 0.8:
                         H_kp = cand
-                elif n_in >= 6 and err < 0.8:
-                    H_kp = cand
-        if H_auto is not None:
-            H = H_auto
-            held_run = 0
-            st.h_source.append("auto-calibration")
-        elif H_kp is not None and H_prop is not None:
-            # complementary filter: camera motion is smooth, landmarks stop drift
-            H = _blend(H_prop, H_kp, alpha_kp)
-            st.h_source.append("fused")
-        elif H_kp is not None:
-            H = H_kp
-            st.h_source.append("landmarks")
-        elif H_prop is not None:
-            H = H_prop
-            st.h_source.append("camera-motion")
-        else:
-            H = last_H
-            st.h_source.append("held")
-        if H is not None and use_lines:
-            H_ref, _, _ = refine_with_lines(H, frame, d_all)
-            if H_ref is not None and homography_is_sane(H_ref, frame.shape) \
-                    and homography_disagreement(H_ref, H, frame.shape) < 8.0:
-                H = H_ref
-                st.h_source[-1] += "+lines"
+            if H_auto is not None:
+                H = H_auto
+                held_run = 0
+                st.h_source.append("auto-calibration")
+            elif H_kp is not None and H_prop is not None:
+                # complementary filter: camera motion is smooth, landmarks stop drift
+                H = _blend(H_prop, H_kp, alpha_kp)
+                st.h_source.append("fused")
+            elif H_kp is not None:
+                H = H_kp
+                st.h_source.append("landmarks")
+            elif H_prop is not None:
+                H = H_prop
+                st.h_source.append("camera-motion")
+            else:
+                H = last_H
+                st.h_source.append("held")
+            if H is not None and use_lines:
+                H_ref, _, _ = refine_with_lines(H, frame, d_all)
+                if H_ref is not None and homography_is_sane(H_ref, frame.shape) \
+                        and homography_disagreement(H_ref, H, frame.shape) < 8.0:
+                    H = H_ref
+                    st.h_source[-1] += "+lines"
         last_H = H
         st.H.append(H)
         det = people[f]
@@ -247,7 +333,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
             if f % 3 == 0:
                 fe = jersey_feature(frame, det.xyxy[j])
                 if fe is not None:
-                    feats[tid].append(fe)
+                    feats[tid].append((f, fe))
         if f % 100 == 0:
             log(f"  frame {f}/{n}")
     while len(st.H) < n:
@@ -256,23 +342,26 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
     # ---------------- teams ----------------
     log("teams")
     tids = [t for t in raw_xy if len(raw_xy[t]) >= int(fps * 0.4) and len(feats[t]) > 0]
-    per_det, owner_of = [], []
-    for t in tids:
-        for fe in feats[t]:
-            per_det.append(fe)
-            owner_of.append(t)
-    per_det = np.array(per_det)
-    km = KMeans(n_clusters=3, n_init=10, random_state=0).fit(per_det[:, :3])
-    lab_counts = Counter(km.labels_)
-    order = [c for c, _ in lab_counts.most_common()]
-    remap = {order[0]: TEAM_A, order[1]: TEAM_B, order[2]: OTHER}
-    votes = defaultdict(Counter)
-    for t, l in zip(owner_of, km.labels_):
-        votes[t][remap[l]] += 1
+    det_team, st.team_colors = split_teams({t: feats[t] for t in tids}, {
+        t for t in tids if 1.0 < np.median([xy[1] for xy in raw_xy[t].values()]) < PITCH.width - 1.0})
+    seen = defaultdict(list)                       # track -> [(frame, team of the shirt seen there)]
+    for t, g, l in det_team:
+        seen[t].append((g, l))
+    # when two opponents cross, the tracker can hand one's ID to the other. The shirt gives it away.
+    next_id = max(raw_xy) + 1
+    for t in list(tids):
+        for g in shirt_changes(seen[t]):
+            tail = {f for f in raw_xy[t] if f >= g}
+            raw_xy[next_id] = {f: raw_xy[t].pop(f) for f in tail}
+            boxes[next_id] = {f: boxes[t].pop(f) for f in tail}
+            seen[next_id] = [q for q in seen[t] if q[0] >= g]
+            seen[t] = [q for q in seen[t] if q[0] < g]
+            st.splits.append((int(g), int(t), int(next_id)))
+            tids.append(next_id)
+            next_id += 1
+    tids = [t for t in tids if len(raw_xy[t]) >= int(fps * 0.4) and seen[t]]
+    votes = {t: Counter(l for _, l in seen[t]) for t in tids}
     team_of = {t: votes[t].most_common(1)[0][0] for t in tids}
-    for c, tm in remap.items():
-        sel = np.array([remap[l] == tm for l in km.labels_])
-        st.team_colors[tm] = tuple(int(v) for v in np.median(per_det[sel, 3:6], axis=0))
 
     # ---------------- smoothed positions, speed, distance ----------------
     log("positions")
@@ -293,7 +382,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                 sp[f] = v if v < 32 else np.nan  # faster than ~32 km/h over 1 s is a tracking error
             if f >= 1 and not np.isnan(arr[f, 0]) and not np.isnan(arr[f - 1, 0]):
                 dd = float(np.linalg.norm(arr[f] - arr[f - 1]))
-                if dd < 0.4:
+                if dd < 10.0 / fps:  # faster than 10 m/s is a jump, not a run
                     total += dd
             dist[f] = total
         # median over 1 s removes single-frame spikes from ID switches
@@ -343,7 +432,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         if prev is not None and f - prev_f <= int(fps * 0.5):
             # stay with the ball we were following: allow ~25 px of travel per frame
             dist = np.hypot(cx - prev[0], cy - prev[1])
-            near = ok & (dist < 25 * (f - prev_f) + 30)
+            near = ok & (dist < 25 * (25.0 / fps) * (f - prev_f) + 30)
             if near.any():
                 j = int(np.argmin(np.where(near, dist, 1e9)))
             else:
@@ -382,7 +471,8 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                 best, bd = p["id"], d
         if bd < 1.0:
             raw_owner[f] = best
-    # debounce: an owner must hold for >= 3 frames
+    # debounce: an owner must hold for 0.12 s (3 frames at 25 fps)
+    hold = max(2, round(0.12 * fps))
     owner = np.full(n, -1, int)
     cur, run, none_run, stable = -2, 0, 0, -1
     for f in range(n):
@@ -392,7 +482,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
             run += 1
         else:
             cur, run = r, 1
-        if r != -1 and run >= 3:
+        if r != -1 and run >= hold:
             stable = r
         if none_run >= int(fps):
             stable = -1  # loose ball for a second or more
@@ -425,33 +515,39 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                             pr.append(p["id"])
         st.pressure.append(pr)
 
-    # offside line: second-last defender of the team without the ball
+    set_offside_line(st)
+    cap.release()
+    return st
+
+
+def set_offside_line(st: GameState) -> None:
+    """Which goal each team defends, and the line of the last defender of the team without the ball."""
+    n = st.n_frames
     med_x = {}
     for tm in (TEAM_A, TEAM_B):
         xs = [p["xy"][0] for row in st.tracks for p in row if p["team"] == tm]
         med_x[tm] = float(np.median(xs)) if xs else PITCH.length / 2
     left_team = TEAM_A if med_x[TEAM_A] < med_x[TEAM_B] else TEAM_B
     st.defends_left = {left_team: True, 1 - left_team: False}
-    st.offside_x = np.full(n, np.nan, np.float32)
+    line = np.full(n, np.nan, np.float32)
+    holder = np.full(n, -1, int)
     held = -1
     for f in range(n):
         if st.owner_team[f] in (TEAM_A, TEAM_B):
             held = st.owner_team[f]
+        holder[f] = held
         if held == -1:
             continue
         dfd = 1 - held
         xs = sorted(p["xy"][0] for p in st.tracks[f] if p["team"] == dfd)
         if len(xs) < 2:
             continue
-        if st.defends_left[dfd]:
-            # deepest visible outfield defender stands in for the second-last
-            # defender when the goalkeeper is off camera
-            x = xs[0]
-            x = min(x, PITCH.length / 2)
-        else:
-            x = xs[-1]
-            x = max(x, PITCH.length / 2)
-        st.offside_x[f] = x
-    st.offside_x = _smooth_series(np.stack([st.offside_x, st.offside_x], 1), win=int(fps * 0.6) | 1)[:, 0]
-    cap.release()
-    return st
+        # the deepest visible defender stands in for the second-last one when the goalkeeper is off
+        # camera (or wears a third colour); there is no offside in a player's own half
+        line[f] = min(xs[0], PITCH.length / 2) if st.defends_left[dfd] else max(xs[-1], PITCH.length / 2)
+    # smooth each spell of possession on its own: across a turnover the line jumps to the other team
+    st.offside_x = np.full(n, np.nan, np.float32)
+    cuts = [0, *(np.flatnonzero(np.diff(holder)) + 1), n]
+    for a, b in zip(cuts, cuts[1:]):
+        seg = line[a:b]
+        st.offside_x[a:b] = _smooth_series(np.stack([seg, seg], 1), win=int(st.fps * 0.6) | 1)[:, 0]

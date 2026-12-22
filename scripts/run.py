@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--cache-dir", default="cache")
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--end", type=int, default=None)
+    ap.add_argument("--focus", type=int, default=None, help="player (tracker ID) to follow; default: the best run in the clip")
     ap.add_argument("--note", default="")
     ap.add_argument("--credit", default="")
     ap.add_argument("--team-names", default="", help='kit colour to name, e.g. "Red=FC Barcelona,White=Opponent"')
@@ -97,6 +98,21 @@ def main():
     from pitchsight.ask import build_index
     with open(side + "_index.json", "w") as fh:  # for scripts/ask.py ("ask the match")
         json.dump(build_index(st, tnames), fh, indent=1)
+    from pitchsight.focus import all_reports, describe, pick_player
+    from pitchsight.playbook import as_text, build_playbook
+    from pitchsight.render_focus import focus_clip
+    reports = all_reports(st, tnames)
+    with open(side + "_runs.json", "w") as fh:
+        json.dump(reports, fh, indent=1)
+    with open(side + "_playbook.txt", "w") as fh:
+        fh.write(as_text(build_playbook(st, tnames, reports=reports)) + "\n")
+    chosen = next((r for r in reports if r["id"] == a.focus), None) if a.focus is not None else pick_player(reports)
+    if a.focus is not None and chosen is None:
+        log(f"no player {a.focus}; choose from {[r['id'] for r in reports]}")
+    if chosen:
+        focus_clip(a.video, st, chosen, side + f"_focus_{chosen['id']}.mp4", tnames, a.credit)
+        for r in chosen["runs"]:
+            log(f"  player {chosen['id']}  {describe(r)}")
     render(a.video, st, tmp, title_note=a.note, credit=a.credit, start=a.start, end=a.end, log=log, team_names=names,
            jersey=jersey, roster=roster, commentary=lines)
     subprocess.check_call(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-c:v", "libx264", "-crf", "21",

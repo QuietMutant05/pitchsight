@@ -1,4 +1,4 @@
-# Results: PitchSight v0.2 on the sample clip
+# Results: PitchSight v0.3
 
 Sample: 30 s (750 frames, 1080p, 25 fps) single-camera broadcast excerpt. Everything below ran on a 4-core CPU with no GPU.
 
@@ -42,11 +42,11 @@ On the sample clip it still mislabels landmarks across halves (for example placi
 | --- | --- |
 | People tracked per frame (on pitch) | 23 on average |
 | Ball followed | 687 of 750 frames (92%) |
-| Possession (white / green) | 50% / 50% of owned frames |
-| Passes detected | 4 |
-| Frames with pressing (opponent within 5 m of carrier) | 275 |
+| Possession (white / green) | 46% / 54% of owned frames |
+| Passes detected | 5 |
+| Frames with pressing (opponent within 5 m of carrier) | 321 |
 | Top sprint (1 s window, median-filtered) | 26.6 km/h |
-| Distance per outfield player | median 146 m per minute (23 players seen 10 s or longer), above typical full-match averages of roughly 110 to 120 m, partly from leftover position jitter |
+| Distance per outfield player | median 137 m per minute (22 players seen 10 s or longer), above typical full-match averages of roughly 110 to 120 m, partly from leftover position jitter |
 
 ## Jersey numbers
 
@@ -58,7 +58,35 @@ The clip splits into 5 phases of play. Captions in the demo come from the templa
 
 ## Ask the match
 
-The match index for the 30 s clip is 7.9 KB of JSON and takes about 1 s to build. It holds 7 pressing spells (2 won the ball back, 4 broken, 1 still running when the clip ends), 4 passes, 1 sprint over 25 km/h and the highest and deepest line for each team. The rule-based answerer returned a timestamped answer that matches the index for all 14 test questions (one of them, "Who scored?", correctly says the data can't answer). Answers are only as right as the tracking under them. The Claude path is tested with a mocked reply only. Answers and moments for the sample clip: `assets/demo_index.json`.
+The match index for the 30 s clip is about 8 KB of JSON and takes about 1 s to build. It holds 8 pressing spells (2 won the ball back, 5 broken, 1 still running when the clip ends), 5 passes, 1 sprint over 25 km/h and the highest and deepest line for each team. The rule-based answerer returned a timestamped answer that matches the index for all 14 test questions (one of them, "Who scored?", correctly says the data can't answer). Answers are only as right as the tracking under them. The Claude path is tested with a mocked reply only. Answers and moments for the sample clip: `assets/demo_index.json`.
+
+## Swapped players (found in v0.3)
+
+Following one player up close showed a White player labelled Green for ten seconds: two opponents had crossed and the tracker swapped their IDs. Each shirt reading now goes to a team on its own, and a track that changes shirts for good is split. On the TV clip that found **8** swaps. Corrections to earlier numbers:
+
+- White's highest line was given as 70.5 m from their own goal. The line was smoothed across a change of possession, which mixed the two teams' lines. It is now smoothed within each spell of possession: 52.5 m.
+- A 24.8 km/h run listed for Green belonged to White. Pressing spells went from 7 to 8 and passes from 4 to 5.
+
+## Other cameras, other matches
+
+30 s each at 12.5 fps, players found with YOLO26s on overlapping tiles. `scripts/eval_wide.py` compares every frame with the published positions.
+
+| | Fixed camera, whole pitch | Stitched panorama |
+| --- | --- | --- |
+| Clip | SoccerTrack v6, 6500 x 1000 px | SoccerTrack v2 demo, 4096 x 1080 px |
+| Pitch points marked | 65, published with the clip | 13, by hand |
+| Players found | **95.7%** (within 2 m) | **92.1%** (within 3 m) |
+| Position error, median / 90th percentile | 0.35 m / 0.92 m | 1.06 m / 2.22 m |
+| Right team, of players put in a team | 99.6% | 88.1% |
+| IDs per player over 30 s | 1.55 | not measurable, the published map has no IDs |
+| Ball | tracked in 37% of frames, often wrongly | not followed |
+| Automatic calibration | failed | failed |
+
+How to read these:
+
+- **Fixed camera:** truth and tracks use the same pitch points, so the error covers finding and following players, not the mapping.
+- **Panorama:** the truth is read off the small map drawn into the demo video. That map runs 12 frames (about 1 s) ahead of the picture, found by trying offsets, and the comparison corrects for it. Part of the 1 m is a scale difference of up to 6% between that map's pitch mapping and this one.
+- The shirt-colour settings were chosen while looking at these three clips, so expect somewhat lower team accuracy on a new match. Both wide clips were filmed at the same ground.
 
 ## Known gaps
 

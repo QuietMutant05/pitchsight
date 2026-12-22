@@ -67,6 +67,11 @@ def team_display_names(st, team_names: dict | None = None) -> dict:
     """{team id: display name}; kit colour names unless overridden, e.g. {"Red": "FC Barcelona"}."""
     tname = {TEAM_A: color_name(st.team_colors.get(TEAM_A, (255, 255, 255))),
              TEAM_B: color_name(st.team_colors.get(TEAM_B, (0, 255, 0)))}
+    # white shirts on a dim day come out grey: call the clearly lighter team white
+    light = {t: sum(st.team_colors.get(t, (0, 0, 0))) / 3 for t in tname}
+    for t in tname:
+        if tname[t] == "Grey" and light[t] > light[1 - t] + 40:
+            tname[t] = "White"
     if tname[TEAM_A] == tname[TEAM_B]:
         tname = {TEAM_A: "Team A", TEAM_B: "Team B"}
     if team_names:
@@ -189,14 +194,13 @@ _SEGS, _CIRCLE = _pitch_segments()
 
 def _draw_pitch_lines(img, H, color):
     h, w = img.shape[:2]
-    Hi = np.linalg.inv(H)
     for a, b in _SEGS:
         pts = np.linspace(a, b, 40)
-        ip = cv2.perspectiveTransform(pts.reshape(-1, 1, 2).astype(np.float32), Hi).reshape(-1, 2)
+        ip = to_image(H, pts.astype(np.float32))
         ok = (ip[:, 0] > -w) & (ip[:, 0] < 2 * w) & (ip[:, 1] > -h) & (ip[:, 1] < 2 * h)
         if ok.sum() > 1:
             cv2.polylines(img, [ip[ok].astype(int).reshape(-1, 1, 2)], False, color, 2, cv2.LINE_AA)
-    ip = cv2.perspectiveTransform(_CIRCLE.reshape(-1, 1, 2).astype(np.float32), Hi).reshape(-1, 2)
+    ip = to_image(H, _CIRCLE.astype(np.float32))
     cv2.polylines(img, [ip.astype(int).reshape(-1, 1, 2)], True, color, 2, cv2.LINE_AA)
 
 

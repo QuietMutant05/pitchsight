@@ -95,14 +95,19 @@ def homography_disagreement(Ha: np.ndarray, Hb: np.ndarray, frame_shape) -> floa
     return float(np.linalg.norm(to_pitch(Ha, grid) - to_pitch(Hb, grid), axis=1).mean())
 
 
-def to_pitch(H: np.ndarray, pts: np.ndarray) -> np.ndarray:
+def to_pitch(H, pts: np.ndarray) -> np.ndarray:
+    """Image pixels -> pitch metres. H is a 3x3 homography or a PanoramaCamera."""
+    if hasattr(H, "to_pitch"):
+        return H.to_pitch(pts)
     pts = np.asarray(pts, dtype=np.float32).reshape(-1, 1, 2)
     if len(pts) == 0:
         return np.zeros((0, 2), np.float32)
     return cv2.perspectiveTransform(pts, H).reshape(-1, 2)
 
 
-def to_image(H: np.ndarray, pts: np.ndarray) -> np.ndarray:
+def to_image(H, pts: np.ndarray) -> np.ndarray:
+    if hasattr(H, "to_image"):
+        return H.to_image(pts)
     return to_pitch(np.linalg.inv(H), pts)
 
 

@@ -2,7 +2,7 @@
 
 **One broadcast football camera → a full tactical board.**
 
-PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs the game state on a top-down pitch. Every player is detected, tracked and assigned to a team, the camera view is mapped to real pitch metres **with no manual calibration**, and the system draws live tactics on top: **pitch control**, a **pressing map**, a **pass network** and the **offside line**, plus speed, distance, heatmaps and an **AI analyst caption** for each phase of play. Then you can **ask the match** questions in plain English ("When did Green's press break?") and get an answer from the tracking data with the moment cut from the video. A Gradio app (`app.py`) lets anyone upload a clip, get the board back and ask about it.
+PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs the game state on a top-down pitch. Every player is detected, tracked and assigned to a team, the camera view is mapped to real pitch metres **with no manual calibration**, and the system draws live tactics on top: **pitch control**, a **pressing map**, a **pass network** and the **offside line**, plus speed, distance, heatmaps and an **AI analyst caption** for each phase of play. Then you can **ask the match** questions in plain English ("When did Green's press break?") and get an answer from the tracking data with the moment cut from the video. **Follow one player** to see every run they make up close, or read a **playbook** for each team. It runs on a panning TV camera, on a fixed camera that sees the whole pitch and on a stitched panorama. A Gradio app (`app.py`) lets anyone upload a clip, get the board back and ask about it.
 
 **[Live demo](https://quietmutant05.github.io/demos/pitchsight/)** · **[Try it on your own clip in Google Colab](https://colab.research.google.com/github/QuietMutant05/pitchsight/blob/main/notebooks/try_your_clip.ipynb)**
 
@@ -16,15 +16,17 @@ PitchSight takes an ordinary TV-style football (soccer) clip and reconstructs th
 | --- | --- | --- |
 | Detection | YOLO26 (Ultralytics) at 1280 px, person + ball | boxes every frame |
 | Tracking | ByteTrack, 2 s lost-track buffer | stable player IDs |
-| Teams | K-means on shirt colour (grass pixels masked), voted per track | team A / team B / referees & keepers |
+| Teams | shirt colours grouped by hue (grass masked, brightness counting little), voted per track; a track that changes shirts is split | team A / team B / referees & keepers |
 | Pitch mapping | ORB camera-motion tracking + snapping the pitch template onto painted lines (robust least squares), with an optional YOLO26-pose landmark model as a gated extra input | image px → pitch metres (105 × 68 m) |
 | Physical stats | smoothed pitch tracks | speed (km/h), distance covered (m), heatmaps |
 | Possession & passes | nearest player to the ball, debounced; possession changes between team-mates | possession %, pass network |
 | Pressing | opponents within 5 m of the ball carrier | pressing actions, pressing heatmap |
-| Offside line | second-last defender of the team without the ball | live line on the broadcast and the board |
+| Offside line | last visible defender of the team without the ball | live line on the broadcast and the board |
 | Pitch control | time-to-intercept race to every 1.5 m cell (reaction time + run at top speed, current velocity), scored only on the part of the pitch the camera sees | which team owns each zone, space controlled % |
 | AI analyst | phases of play cut from possession; measured facts per phase sent to Claude (`claude-opus-5-6`), which writes one caption each; template captions when no API key is set | a caption bar on the broadcast, `*_commentary.json` |
 | Ask the match | a match index (summary, timestamped events: possession won, passes, pressing spells and how each ended, sprints, highest/deepest line; one row per second) built from the game state; Claude answers questions from it and cites timestamps; rule-based answers when no API key is set | an answer, the moments it used, a clip and still of the moment |
+| Player focus | runs of 15 km/h or more for a second and 8 m; path, top speed, direction changes, gap to the nearest opponent, last defender, pitch control within 10 m of the finish | a close-up video, `*_runs.json`, every doubtful run flagged with the reason |
+| Team playbook | shape with and without the ball, channels, passes, pressing, reaction to losing it, runs | `*_playbook.txt`, each line with its number of examples and timestamps |
 | Jersey numbers | EasyOCR on the shirt region of tall-enough boxes, voted per track; optional roster CSV for names | `#8` or a name instead of a track ID |
 
 The broadcast view also gets the pitch lines re-projected onto it (thin cyan lines), which is the quickest way to see that the camera-to-pitch mapping is right.
@@ -39,12 +41,12 @@ Real answers on the sample clip (rule-based answerer, no API key):
 
 | Question | Answer |
 | --- | --- |
-| When did Green's press break? | At 14.6 s: White passed out of it after a 1.1 s Green press with up to 3 players in the middle third, centre. 2 other presses were broken too. |
-| Did any press win the ball back? | 2 of 7 presses won the ball back, first at 26.0 s. |
-| Who was the fastest player? | The fastest reading was 26.6 km/h by a Green player (track 72) at 18.8 s. |
-| How high was White's defensive line? | White's line was highest at 22.1 s, 70.5 m from their own goal (average 51.4 m). |
-| Who controlled the space? | White controlled 56% of the visible space on average, peaking at 68% around 5.0 s. |
-| When did White lose the ball? | The clean turnovers were at 16.8 s, 24.1 s and 29.0 s (Green won it each time). |
+| When did Green's press break? | At 14.6 s: White passed out of it after a 1.1 s Green press with up to 2 players in the middle third, centre. 2 other presses were broken too. |
+| Did any press win the ball back? | 2 of 8 presses won the ball back, first at 26.0 s. |
+| Who was the fastest player? | The fastest reading was 26.6 km/h by a Green player (track 165) at 18.8 s. |
+| How high was White's defensive line? | White's line was highest at 24.1 s, 52.5 m from their own goal (average 48.4 m). |
+| Who controlled the space? | White controlled 55% of the visible space on average, peaking at 68% around 5.0 s. |
+| When did White lose the ball? | The clean turnovers were at 16.8 s and 29.0 s (Green won it both times). |
 | Who scored? | Goals, shots, fouls and set pieces aren't in the tracking data, so I can't answer that. |
 
 ```bash
@@ -54,6 +56,36 @@ python scripts/ask.py assets/demo_index.json "Who controlled the space?"   # try
 ```
 
 **What needs a key.** With Claude credentials (`ant auth login` or `ANTHROPIC_API_KEY`), the whole index goes to Claude (`claude-opus-5-6`), which answers any phrasing in one or two sentences, uses only the measured facts, says when the data can't answer and returns the timestamps it used (checked against the clip length). Without a key, a rule-based answerer covers the common question types: pressing (biggest press, when a press broke, presses that won the ball), passes, possession, turnovers, speed, distance, the defensive/offside line and space controlled. Everything else, including the clips and stills, works without a key. The Claude path is unit-tested with a mocked API reply but has not been run against the live API yet.
+
+## Follow one player
+
+![Player focus](assets/player_focus.gif)
+
+```bash
+python scripts/run.py my_clip.mp4 out/board.mp4 --focus 163   # leave --focus out for the best run in the clip
+```
+
+> Run at 1.1 s: 42 m in 6.9 s, top speed 26 km/h, towards goal. Nearest opponent: 12.1 m at the start, 0.6 m at the end.
+
+Tracking gives position and speed, not body movement or stride. Every run says whether to trust it: a lost track, a jump in position, or a crossing with another player where the IDs may have swapped are named, never smoothed over.
+
+## Team playbook
+
+`pitchsight/playbook.py` sorts what each team did into chapters: shape, building, passing, pressing, after losing the ball, runs. Every line carries its evidence, for example `[repeated in this clip]` for three or more examples or `[seen once]`, and the seconds to look at. It describes the clip, not a team's habits over a season. It names no formation, because splitting a team into lines gave a different answer from one second to the next when checked against published positions. If the ball couldn't be followed, the chapters that need it are left out.
+
+## Three camera types
+
+| Camera | Pitch mapping | Runs, shape | Passing, pressing, possession |
+| --- | --- | --- | --- |
+| TV main camera that pans and zooms | automatic | yes | yes |
+| Fixed, whole pitch in view | a few landmarks marked once | yes | not on the test clip: the ball is about 6 px wide |
+| Stitched panorama (curved lines) | 8 or more landmarks marked once, cylindrical lens model (`panorama.py`) | yes | not on the test clip |
+
+```bash
+python scripts/run_wide.py match.mp4 configs/soccertrack22.json out/
+```
+
+The automatic calibration was tried on both wide views and found neither. Accuracy against published positions is in [`RESULTS.md`](RESULTS.md#other-cameras-other-matches).
 
 ## How the pitch mapping works (no clicks)
 
@@ -104,6 +136,11 @@ pitchsight/
   pitch_control.py  # time-to-intercept pitch control
   commentary.py # phases of play + AI analyst captions (Claude, template fallback)
   ask.py        # "ask the match": match index, Q&A (Claude, rule fallback), moment clips
+  focus.py      # one player's runs: path, speed, defenders, space, and what to doubt
+  render_focus.py  # the close-up video of a run
+  playbook.py   # what each team did, with the examples behind every line
+  wide.py       # tiled detection for full-pitch cameras
+  panorama.py   # pixel-to-pitch mapping for a stitched panorama
   jersey.py     # shirt-number OCR voted per track, roster names
   analysis.py   # tracking, teams, positions, speed, possession, passes, pressing, offside
   render.py     # broadcast + tactical board video
@@ -114,6 +151,9 @@ scripts/
   train_pitch.py
   run.py
   ask.py          # ask the match from the command line
+  run_wide.py     # fixed camera or panorama, from a config with a few pitch points
+  eval_wide.py    # compare a full-pitch clip with its published positions
+  export_web.py   # data for the web demo
   eval_drift.py   # homography error vs a hand-calibrated check frame
   make_assets.sh  # GIF, stills and LinkedIn cut from a render
 notebooks/      # Colab notebook: run PitchSight on your own clip
@@ -126,15 +166,17 @@ assets/         # demo video, GIF and stills
 
 See [`RESULTS.md`](RESULTS.md) for the pitch-landmark training numbers and what works and what doesn't yet.
 
-## Honest limitations (v0.2)
+## Honest limitations (v0.3)
 
 - **Camera cuts and replays:** the sample clip has no cuts, so re-calibration after a cut is untested; tracks are not re-linked across cuts, and close-ups or replays are not handled.
+- **Swapped players:** when two opponents cross, the shirt colour shows the swap and the track is split. Two team-mates who cross can't be told apart, so those runs are flagged.
+- **Small ball:** on full-pitch views the ball is a few pixels wide. It was lost for most of both test clips, so nothing that needs it is reported there.
 - **Jersey numbers:** on a wide main-camera shot players are 60 to 90 px tall and shirt numbers are a few blurry pixels. The reader is strict on purpose, so on the sample clip it named **no** players rather than guess. It needs tighter shots or 4K video.
 - **Pass network** is inferred from possession changes, so a one-touch pass the ball detector misses is lost.
 - **Pitch control** only counts players on screen, and uses a fixed reaction time and top speed for everyone.
 - **Offside line** uses the deepest *visible* defender when the keeper is off screen; it is a visual guide, not a VAR decision.
 - **AI captions** only see the measured facts, so they are as good as the tracking under them.
-- **Ask the match** answers from the same facts, so it can't see goals, shots, fouls or shirt numbers, and "track 72" is a tracker ID, not a player. The rule-based answerer only knows the question types listed above; anything else gets the clip summary.
+- **Ask the match** answers from the same facts, so it can't see goals, shots, fouls or shirt numbers, and "track 165" is a tracker ID, not a player. The rule-based answerer only knows the question types listed above; anything else gets the clip summary.
 - The detector is pretrained (COCO), not yet fine-tuned on football.
 
 ## Roadmap
@@ -150,4 +192,5 @@ See [`RESULTS.md`](RESULTS.md) for the pitch-landmark training numbers and what 
 - 32-point pitch layout follows [roboflow/sports](https://github.com/roboflow/sports) (MIT).
 - Shirt-number reading uses [EasyOCR](https://github.com/JaidedAI/EasyOCR) (Apache-2.0); captions use the Anthropic API.
 - Ultralytics YOLO is **AGPL-3.0**; this repo is therefore released under AGPL-3.0 as well.
-- The demo clip is a short excerpt of a Bundesliga broadcast (watermarked ScoutingFeed) used for non-commercial research demonstration only. Match footage belongs to its rights holders; do not reuse it. Run the pipeline on your own clips.
+- Fixed-camera test clip: **SoccerTrack** (dataset v6), Scott et al., CVPR Workshops 2022, GNU LGPL 3.0. Panorama test clip: **SoccerTrack v2**, Scott et al., arXiv:2508.01802, CC BY 4.0. Neither clip is stored here; the player-focus GIF is made from the first.
+- The TV demo clip is a short excerpt of a Bundesliga broadcast (watermarked ScoutingFeed) used for non-commercial research demonstration only. Match footage belongs to its rights holders; do not reuse it. Run the pipeline on your own clips.

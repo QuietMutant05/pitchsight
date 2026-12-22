@@ -48,8 +48,14 @@ def visible_mask(H_img2pitch: np.ndarray, frame_shape) -> np.ndarray:
     """Cells of the pitch inside the camera view, shape (ny, nx)."""
     import cv2
 
+    if hasattr(H_img2pitch, "to_pitch"):      # a panorama sees the whole pitch
+        return np.ones(GX.shape, bool)
     h, w = frame_shape[:2]
     corners = np.float32([[0, h * 0.2], [w, h * 0.2], [w, h], [0, h]]).reshape(-1, 1, 2)
+    depth = np.c_[corners.reshape(-1, 2), np.ones(4)] @ H_img2pitch[2]
+    if depth.min() * depth.max() <= 0:       # the view reaches the horizon: test each cell in the image instead
+        uv = cv2.perspectiveTransform(GRID.reshape(-1, 1, 2).astype(np.float32), np.linalg.inv(H_img2pitch)).reshape(-1, 2)
+        return ((uv[:, 0] > 0) & (uv[:, 0] < w) & (uv[:, 1] > 0) & (uv[:, 1] < h)).reshape(GX.shape)
     poly = cv2.perspectiveTransform(corners, H_img2pitch).reshape(-1, 2)
     path_ok = np.isfinite(poly).all()
     if not path_ok:
