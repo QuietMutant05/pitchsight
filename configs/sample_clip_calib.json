@@ -1,0 +1,15 @@
+{
+  "frame": 0,
+  "note": "Hand-picked pitch landmarks on frame 0 of the sample clip (image px -> pitch metres). Used only to seed the homography; camera motion and the landmark model take over afterwards.",
+  "points": [
+    [[428, 270], [52.5, 0.0]],
+    [[527, 997], [52.5, 68.0]],
+    [[450, 407], [52.5, 24.85]],
+    [[470, 570], [52.5, 43.15]],
+    [[88, 500], [43.35, 34.0]],
+    [[806, 472], [61.65, 34.0]],
+    [[1465, 303], [88.5, 13.84]],
+    [[1610, 375], [88.5, 26.69]],
+    [[1840, 485], [88.5, 41.31]]
+  ]
+}
