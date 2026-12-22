@@ -1,0 +1,107 @@
+{
+  "source": "template",
+  "lines": [
+    [
+      0.0,
+      "White on the ball in the middle third, one pass connects, Green press with up to 2 players and White control 64% of the space on screen."
+    ],
+    [
+      7.1,
+      "The ball is loose in the left third, White control 58% of the space on screen."
+    ],
+    [
+      11.9,
+      "The ball is loose in the middle third, one pass connects and White control 59% of the space on screen."
+    ],
+    [
+      16.8,
+      "Green win the ball in the right third, 2 passes connect and White press with one player."
+    ],
+    [
+      23.4,
+      "Green keep the ball in the middle third, White press with up to 3 players."
+    ]
+  ],
+  "phases": [
+    {
+      "start_s": 0.0,
+      "end_s": 7.1,
+      "in_possession": "White",
+      "passes_completed": 1,
+      "seconds_under_pressure": 4.0,
+      "most_opponents_pressing_at_once": 2,
+      "space_controlled_by_White": 64,
+      "ball_zone": "middle third",
+      "defensive_line_m_from_left_goal": 71.1,
+      "fastest_player": {
+        "track": 1,
+        "team": "Green",
+        "km_h": 20.4
+      }
+    },
+    {
+      "start_s": 7.1,
+      "end_s": 11.9,
+      "in_possession": "nobody (loose ball)",
+      "passes_completed": 0,
+      "seconds_under_pressure": 0.0,
+      "most_opponents_pressing_at_once": 0,
+      "space_controlled_by_White": 58,
+      "ball_zone": "left third",
+      "defensive_line_m_from_left_goal": 60.7,
+      "fastest_player": {
+        "track": 17,
+        "team": "White",
+        "km_h": 15.8
+      }
+    },
+    {
+      "start_s": 11.9,
+      "end_s": 16.8,
+      "in_possession": "nobody (loose ball)",
+      "passes_completed": 1,
+      "seconds_under_pressure": 1.0,
+      "most_opponents_pressing_at_once": 3,
+      "space_controlled_by_White": 59,
+      "ball_zone": "middle third",
+      "defensive_line_m_from_left_goal": 62.7,
+      "fastest_player": {
+        "track": 3,
+        "team": "White",
+        "km_h": 19.2
+      }
+    },
+    {
+      "start_s": 16.8,
+      "end_s": 23.4,
+      "in_possession": "Green",
+      "passes_completed": 2,
+      "seconds_under_pressure": 1.1,
+      "most_opponents_pressing_at_once": 1,
+      "space_controlled_by_White": 50,
+      "ball_zone": "right third",
+      "defensive_line_m_from_left_goal": 48.7,
+      "fastest_player": {
+        "track": 72,
+        "team": "Green",
+        "km_h": 26.6
+      }
+    },
+    {
+      "start_s": 23.4,
+      "end_s": 30.0,
+      "in_possession": "Green",
+      "passes_completed": 0,
+      "seconds_under_pressure": 4.9,
+      "most_opponents_pressing_at_once": 3,
+      "space_controlled_by_White": 49,
+      "ball_zone": "middle third",
+      "defensive_line_m_from_left_goal": 56.7,
+      "fastest_player": {
+        "track": 24,
+        "team": "Green",
+        "km_h": 23.0
+      }
+    }
+  ]
+}

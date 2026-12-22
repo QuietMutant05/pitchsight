@@ -1,17 +1,29 @@
-# Results: PitchSight v0.1 on the sample clip
+# Results: PitchSight v0.2 on the sample clip
 
 Sample: 30 s (750 frames, 1080p, 25 fps) single-camera broadcast excerpt. Everything below ran on a 4-core CPU with no GPU.
 
 ## Camera-to-pitch accuracy
 
-Measured with `scripts/eval_drift.py` against a hand-calibrated **last** frame (`configs/sample_clip_check_frame749.json`, 10 landmarks, hand fit 0.24 m). The pipeline never sees that file.
+Measured with `scripts/eval_drift.py` against hand-calibrated frames (`configs/sample_clip_calib.json` for frame 0, `configs/sample_clip_check_frame749.json` for frame 749; 9 and 10 landmarks, hand fit 0.24 m). The automatic pipeline never sees either file.
 
-| Homography method | Mean landmark error after 30 s | Grid disagreement |
+| Homography method | Error at frame 0 | Error after 30 s | Human input |
+| --- | --- | --- | --- |
+| Hand calibration + camera motion only | 0.24 m | 4.87 m (max 9.8 m) | 9 points |
+| Hand calibration + camera motion + line snapping | 0.24 m | 0.50 m (max 1.6 m) | 9 points |
+| **Automatic calibration + camera motion + line snapping** | **0.48 m** | **0.50 m** | none |
+
+Automatic calibration on single frames, compared with the hand calibration or the tracked view:
+
+| Frame | Result | Error |
 | --- | --- | --- |
-| Camera motion only (ORB, chained) | 4.87 m (max 9.8 m) | 6.86 m |
-| Camera motion + line snapping | **0.50 m** (max 1.6 m) | **0.40 m** |
+| 0 | found | 0.48 m |
+| 150 | found | 0.21 m |
+| 300 | found | 0.29 m |
+| 450 | found | 0.73 m |
+| 600 | rejected (too few lines matched), tracking carries on | n/a |
+| 749 | found | 0.55 m |
 
-Line snapping accepted a correction on 178 of 750 frames; the rest were already within tolerance.
+Each automatic calibration takes about 15 to 20 s on a 4-core CPU; it runs once at the start and again only if camera tracking is lost.
 
 ## Pitch landmark model (YOLO26n-pose, 32 points)
 
@@ -35,6 +47,14 @@ On the sample clip it still mislabels landmarks across halves (for example placi
 | Frames with pressing (opponent within 5 m of carrier) | 275 |
 | Top sprint (1 s window, median-filtered) | 25.6 km/h |
 | Distance per outfield player | median 146 m per minute (23 players seen 10 s or longer), above typical full-match averages of roughly 110 to 120 m, partly from leftover position jitter |
+
+## Jersey numbers
+
+Only 1.3% of player boxes in the clip are 100 px or taller, the minimum the reader accepts. It read 28 crops and named **0** tracks: no number reached 3 agreeing confident reads. Test reads on smaller boxes returned confident but wrong digits, which is why the size gate exists.
+
+## AI analyst captions
+
+The clip splits into 5 phases of play. Captions in the demo come from the template writer, because no Claude API credentials were set where it was rendered; with credentials, `commentary.py` sends the same measured facts to `claude-opus-5-6`. The Claude path has not been run yet.
 
 ## Known gaps
 

@@ -6,6 +6,7 @@ Usage:
         [--detector yolo26m.pt] [--start 0 --end 750]
 """
 import argparse
+import json
 import os
 import pickle
 import subprocess
@@ -31,6 +32,11 @@ def main():
     ap.add_argument("--pitch-model", default=None, help="YOLO pose weights for the 32 pitch landmarks")
     ap.add_argument("--calib", default=None, help="optional JSON of hand-picked landmarks on one frame")
     ap.add_argument("--max-frames", type=int, default=None)
+    ap.add_argument("--no-auto", action="store_true", help="disable automatic pitch calibration")
+    ap.add_argument("--analyze-only", action="store_true", help="build and cache the game state, skip rendering")
+    ap.add_argument("--no-jersey", action="store_true", help="skip jersey-number reading")
+    ap.add_argument("--roster", default=None, help="CSV with team,number,name to show names instead of numbers")
+    ap.add_argument("--no-llm", action="store_true", help="write commentary from templates instead of Claude")
     ap.add_argument("--detector", default="yolo26m.pt")
     ap.add_argument("--cache-dir", default="cache")
     ap.add_argument("--start", type=int, default=0)
@@ -42,7 +48,7 @@ def main():
     os.makedirs(a.cache_dir, exist_ok=True)
     stem = os.path.splitext(os.path.basename(a.video))[0]
     det_path = os.path.join(a.cache_dir, f"{stem}_dets.npy")
-    state_path = os.path.join(a.cache_dir, f"{stem}_state_{a.max_frames or 'all'}{'_calib' if a.calib else ''}{'_kp' if a.pitch_model else ''}.pkl")
+    state_path = os.path.join(a.cache_dir, f"{stem}_state_{a.max_frames or 'all'}{'_calib' if a.calib else ''}{'_kp' if a.pitch_model else ''}{'' if a.no_auto or a.calib else '_auto'}.pkl")
     if not os.path.exists(det_path):
         log("detecting (cached for later runs)")
         subprocess.check_call([sys.executable, os.path.join(os.path.dirname(__file__), "cache_detections.py"),
@@ -54,20 +60,42 @@ def main():
     else:
         seed = None
         if a.calib:
-            import json
             import cv2
             c = json.load(open(a.calib))
             src = np.float32([p[0] for p in c["points"]])
             dst = np.float32([p[1] for p in c["points"]])
             seed = {"frame": c["frame"], "H": cv2.findHomography(src, dst, 0)[0]}
         pm = YOLO(a.pitch_model) if a.pitch_model else None
-        st = build_state(a.video, dets, pm, log=log, seed=seed, max_frames=a.max_frames)
+        st = build_state(a.video, dets, pm, log=log, seed=seed, max_frames=a.max_frames, auto=not a.no_auto)
         with open(state_path, "wb") as fh:
             pickle.dump(st, fh)
     log(f"tracks/frame ~{np.mean([len(r) for r in st.tracks]):.1f}, passes {len(st.passes)}")
+    if a.analyze_only:
+        log(f"state cached at {state_path}")
+        return
     tmp = a.out + ".raw.mp4"
     names = dict(kv.split("=", 1) for kv in a.team_names.split(",") if "=" in kv) or None
-    render(a.video, st, tmp, title_note=a.note, credit=a.credit, start=a.start, end=a.end, log=log, team_names=names)
+    from pitchsight.commentary import commentary
+    from pitchsight.render import team_display_names
+    tnames = team_display_names(st, names)
+    jersey, roster = {}, {}
+    if not a.no_jersey:
+        try:
+            from pitchsight.jersey import load_roster, read_numbers
+            jersey, jstats = read_numbers(a.video, st, log=log)
+            roster = load_roster(a.roster)
+        except ImportError:
+            log("jersey numbers: easyocr not installed, skipping")
+    lines, phases, source = commentary(st, tnames, use_llm=not a.no_llm, log=log)
+    log(f"commentary ({source}):")
+    for t, line in lines:
+        log(f"  {t:5.1f}s  {line}")
+    side = os.path.splitext(a.out)[0]
+    with open(side + "_commentary.json", "w") as fh:
+        json.dump({"source": source, "lines": lines,
+                   "phases": [{k: v for k, v in p.items() if not k.startswith("_")} for p in phases]}, fh, indent=2)
+    render(a.video, st, tmp, title_note=a.note, credit=a.credit, start=a.start, end=a.end, log=log, team_names=names,
+           jersey=jersey, roster=roster, commentary=lines)
     subprocess.check_call(["ffmpeg", "-v", "error", "-y", "-i", tmp, "-c:v", "libx264", "-crf", "21",
                            "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart", a.out])
     os.remove(tmp)

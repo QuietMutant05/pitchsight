@@ -2,5 +2,12 @@ ultralytics>=8.4
 opencv-python-headless>=4.9
 numpy>=1.26
 scikit-learn>=1.4
+scipy>=1.11
 pillow>=10
+matplotlib>=3.8
 lap>=0.5
+# optional
+anthropic>=2.0      # AI analyst captions (falls back to templates without it)
+easyocr>=1.7        # jersey-number reading
+gradio>=5           # app.py demo
+spaces              # no-op outside Hugging Face ZeroGPU

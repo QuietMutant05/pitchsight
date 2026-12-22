@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from sklearn.cluster import KMeans
 
+from .autocalib import auto_calibrate
 from .camera import CameraMotion, propagate
 from .lines import refine as refine_with_lines
 from .pitch import (PITCH, estimate_homography, homography_disagreement, homography_is_sane,
@@ -116,6 +117,7 @@ class GameState:
     pressure: list = field(default_factory=list)          # per frame list of presser ids
     offside_x: np.ndarray | None = None                   # (n,) pitch x or nan
     h_source: list = field(default_factory=list)          # per frame: where H came from
+    calib_log: list = field(default_factory=list)         # automatic calibration attempts
     defends_left: dict = field(default_factory=dict)      # team -> bool
     speed: dict = field(default_factory=dict)             # id -> (n,) km/h or nan
     distance: dict = field(default_factory=dict)          # id -> (n,) cumulative m
@@ -144,7 +146,7 @@ def _blend(Ha: np.ndarray, Hb: np.ndarray, w_b: float) -> np.ndarray:
 
 def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                 kp_conf: float = 0.5, alpha_kp: float = 0.25, seed: dict | None = None,
-                max_frames: int | None = None, use_lines: bool = True) -> GameState:
+                max_frames: int | None = None, use_lines: bool = True, auto: bool = True) -> GameState:
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -164,6 +166,7 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
     last_H = None
     cam = CameraMotion()
     st.h_source = []
+    held_run, next_auto_try = 0, 0
     for f in range(n):
         ok, frame = cap.read()
         if not ok:
@@ -175,6 +178,19 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
             H_prop = propagate(last_H, M)
             if not homography_is_sane(H_prop, frame.shape):
                 H_prop = None
+        H_auto = None
+        if H_prop is None:
+            held_run += 1
+        else:
+            held_run = 0
+        # no calibration yet (start of clip) or the camera view was lost (a cut): find the pitch automatically
+        if auto and seed is None and (last_H is None or held_run >= 3) and f >= next_auto_try:
+            H_auto, info = auto_calibrate(frame, d_all, pitch_model)
+            info.pop("H", None)
+            st.calib_log.append((f, info))
+            log(f"  auto-calibration at frame {f}: {'ok' if H_auto is not None else 'not yet'} {info}")
+            if H_auto is None:
+                next_auto_try = f + int(fps * 0.4)
         H_kp = None
         kp = pitch_model.predict(frame, imgsz=640, conf=0.25, verbose=False)[0].keypoints if pitch_model else None
         if seed is not None and f == seed["frame"]:
@@ -191,7 +207,11 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
                         H_kp = cand
                 elif n_in >= 6 and err < 0.8:
                     H_kp = cand
-        if H_kp is not None and H_prop is not None:
+        if H_auto is not None:
+            H = H_auto
+            held_run = 0
+            st.h_source.append("auto-calibration")
+        elif H_kp is not None and H_prop is not None:
             # complementary filter: camera motion is smooth, landmarks stop drift
             H = _blend(H_prop, H_kp, alpha_kp)
             st.h_source.append("fused")
@@ -286,11 +306,23 @@ def build_state(video_path: str, dets: np.ndarray, pitch_model, log=print,
         st.speed[t] = sp
         st.distance[t] = dist
 
+    vel = {}
+    k = max(1, int(fps * 0.3))
+    for t in tids:
+        v = np.zeros((n, 2), np.float32)
+        a = pos[t]
+        for f in range(n):
+            f0, f1 = max(0, f - k), min(n - 1, f + k)
+            if f1 > f0 and not np.isnan(a[f0, 0]) and not np.isnan(a[f1, 0]):
+                v[f] = (a[f1] - a[f0]) / ((f1 - f0) / fps)
+        sp = np.linalg.norm(v, axis=1, keepdims=True)
+        v = np.where(sp > 9.0, v / np.maximum(sp, 1e-6) * 9.0, v)   # cap at ~32 km/h
+        vel[t] = v
     for f in range(n):
         row = []
         for t in tids:
             if f in boxes[t] and not np.isnan(pos[t][f, 0]):
-                row.append({"id": t, "box": boxes[t][f], "team": team_of[t], "xy": pos[t][f]})
+                row.append({"id": t, "box": boxes[t][f], "team": team_of[t], "xy": pos[t][f], "v": vel[t][f]})
         st.tracks.append(row)
 
     # ---------------- ball ----------------

@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .analysis import OTHER, TEAM_A, TEAM_B, GameState
 from .pitch import PITCH, to_image
+from . import pitch_control as pc
 
 # Blaugrana-inspired UI palette (BGR)
 NAVY = (75, 31, 11)
@@ -36,6 +37,7 @@ F_H = _font("Inter-SemiBold.otf", 17)
 F_B = _font("Inter-Regular.otf", 15)
 F_BIG = _font("Inter-Bold.otf", 26)
 F_S = _font("Inter-Medium.otf", 11)
+F_COMM = _font("Inter-SemiBold.otf", 19)
 
 
 def color_name(bgr) -> str:
@@ -59,6 +61,17 @@ def color_name(bgr) -> str:
     if h < 130:
         return "Blue"
     return "Purple"
+
+
+def team_display_names(st, team_names: dict | None = None) -> dict:
+    """{team id: display name}; kit colour names unless overridden, e.g. {"Red": "FC Barcelona"}."""
+    tname = {TEAM_A: color_name(st.team_colors.get(TEAM_A, (255, 255, 255))),
+             TEAM_B: color_name(st.team_colors.get(TEAM_B, (0, 255, 0)))}
+    if tname[TEAM_A] == tname[TEAM_B]:
+        tname = {TEAM_A: "Team A", TEAM_B: "Team B"}
+    if team_names:
+        tname = {k: team_names.get(v, v) for k, v in tname.items()}
+    return tname
 
 
 class PitchCanvas:
@@ -187,8 +200,28 @@ def _draw_pitch_lines(img, H, color):
     cv2.polylines(img, [ip.astype(int).reshape(-1, 1, 2)], True, color, 2, cv2.LINE_AA)
 
 
+def _control_overlay(board, mini, P, vis, ca, cb):
+    """Tint the board by pitch control: team A colour where A wins the race, B where B wins."""
+    if P is None:
+        return board
+    a = np.nan_to_num(P, nan=0.5)
+    col = (a[..., None] * np.array(ca, np.float32) + (1 - a[..., None]) * np.array(cb, np.float32))
+    strength = (np.abs(a - 0.5) * 2) ** 0.7 * 0.55 * vis
+    W, Hh = int(PITCH.length * mini.s), int(PITCH.width * mini.s)
+    col = cv2.resize(col, (W, Hh), interpolation=cv2.INTER_LINEAR)
+    stg = cv2.resize(strength.astype(np.float32), (W, Hh), interpolation=cv2.INTER_LINEAR)[..., None]
+    out = board.astype(np.float32)
+    y0, x0 = int(mini.oy), int(mini.ox)
+    reg = out[y0:y0 + Hh, x0:x0 + W]
+    reg[:] = reg * (1 - stg) + col[: reg.shape[0], : reg.shape[1]] * stg
+    visr = cv2.resize(vis.astype(np.float32), (W, Hh), interpolation=cv2.INTER_NEAREST)[..., None]
+    reg[:] = reg * (0.55 + 0.45 * visr)   # dim the part of the pitch the camera can't see
+    return out.astype(np.uint8)
+
+
 def render(video_path: str, st: GameState, out_path: str, title_note: str = "", credit: str = "",
-           start: int = 0, end: int | None = None, log=print, show_pitch_lines: bool = True, team_names: tuple | None = None):
+           start: int = 0, end: int | None = None, log=print, show_pitch_lines: bool = True, team_names: tuple | None = None,
+           jersey: dict | None = None, roster: dict | None = None, commentary: list | None = None):
     CW, CH = 1920, 1080
     BX, BY, BW, BH = 24, 78, 1240, 698
     RX, RW = 1288, 608
@@ -210,13 +243,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
         b, g, r = tcol[k]
         hsv = cv2.cvtColor(np.uint8([[tcol[k]]]), cv2.COLOR_BGR2HSV)[0, 0]
         hcol[k] = (255, 190, 90) if hsv[1] < 50 else tcol[k]   # white kit -> sky blue heat
-    tname = {TEAM_A: color_name(st.team_colors.get(TEAM_A, (255, 255, 255))),
-             TEAM_B: color_name(st.team_colors.get(TEAM_B, (0, 255, 0)))}
-    if tname[TEAM_A] == tname[TEAM_B]:
-        tname = {TEAM_A: "Team A", TEAM_B: "Team B"}
-    if team_names:
-        # team_names maps kit colour name -> display name, e.g. {"Red": "FC Barcelona"}
-        tname = {k: team_names.get(v, v) for k, v in tname.items()}
+    tname = team_display_names(st, team_names)
 
     cap = cv2.VideoCapture(video_path)
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
@@ -238,6 +265,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
     team_of = {}
     top_speed = defaultdict(float)
     was_pressed = False
+    P_ctrl, vis_ctrl, ctrl_hist = None, None, []
 
     for f in range(start, end):
         ok, frame = cap.read()
@@ -309,7 +337,8 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             ew = max(10, int((x2 - x1) * 0.9))
             cv2.ellipse(view, (cx, y2), (ew, int(ew * 0.35)), 0, -45, 235, col, 3, cv2.LINE_AA)
             if p["team"] != OTHER:
-                label = f"{p['id']}"
+                num = (jersey or {}).get(p["id"])
+                label = (roster or {}).get((p["team"], num), f"#{num}") if num else f"{p['id']}"
                 (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
                 cv2.rectangle(view, (cx - tw // 2 - 4, y2 + 8), (cx + tw // 2 + 4, y2 + 8 + th + 6), col, -1)
                 txt_col = (20, 20, 20) if sum(col) > 380 else (250, 250, 250)
@@ -325,12 +354,35 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             cv2.polylines(view, [tri], True, (0, 0, 0), 1, cv2.LINE_AA)
         view = cv2.resize(view, (BW, BH), interpolation=cv2.INTER_AREA)
         _blit(canvas, view, BX, BY)
+        if commentary:
+            t_now = f / st.fps
+            cur = [c for c in commentary if c[0] <= t_now + 0.05]
+            if cur:
+                line_txt = cur[-1][1]
+                bar_y = BY + BH - 62
+                ov = canvas[bar_y:bar_y + 48, BX + 12:BX + BW - 12].astype(np.float32)
+                ov[:] = ov * 0.25 + np.array(NAVY, np.float32) * 0.75
+                canvas[bar_y:bar_y + 48, BX + 12:BX + BW - 12] = ov.astype(np.uint8)
+                cv2.rectangle(canvas, (BX + 12, bar_y), (BX + 18, bar_y + 48), GOLD, -1)
+                texts.append((BX + 30, bar_y + 4, "AI ANALYST", F_S, GOLD))
+                texts.append((BX + 30, bar_y + 18, line_txt[:120], F_COMM, WHITE))
         cv2.rectangle(canvas, (BX - 1, BY - 1), (BX + BW, BY + BH), PANEL_EDGE, 1)
         cv2.rectangle(canvas, (BX + 12, BY + 12), (BX + 220, BY + 42), NAVY, -1)
         texts.append((BX + 22, BY + 17, "BROADCAST  ·  tracked", F_H, WHITE))
 
         # ---------------- live tactical board ----------------
         board = mini.base.copy()
+        if f % 2 == 0 or P_ctrl is None:
+            A = [p for p in rows if p["team"] == TEAM_A]
+            B = [p for p in rows if p["team"] == TEAM_B]
+            if H is not None and len(A) >= 3 and len(B) >= 3:
+                P_ctrl = pc.control([p["xy"] for p in A], [p.get("v", np.zeros(2)) for p in A],
+                                    [p["xy"] for p in B], [p.get("v", np.zeros(2)) for p in B])
+                vis_ctrl = pc.visible_mask(H, st.frame_shape).astype(np.float32)
+                if vis_ctrl.sum() > 0:
+                    share = float((P_ctrl * vis_ctrl).sum() / vis_ctrl.sum())
+                    ctrl_hist.append(share)
+        board = _control_overlay(board, mini, P_ctrl, vis_ctrl, hcol[TEAM_A], hcol[TEAM_B])
         if not np.isnan(ox):
             for yy in np.arange(0, PITCH.width, 2.0):
                 a = mini.px((ox, yy))[0]
@@ -367,7 +419,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             c = tuple(mini.px(st.ball_xy[f])[0])
             cv2.circle(board, c, 5, (0, 0, 0), -1, cv2.LINE_AA)
             cv2.circle(board, c, 4, WHITE, -1, cv2.LINE_AA)
-        _panel(canvas, RX, BY, RW, 404 + 34, "LIVE TACTICAL BOARD  ·  top-down, metres", texts)
+        _panel(canvas, RX, BY, RW, 404 + 34, "LIVE TACTICAL BOARD  ·  pitch control, metres", texts)
         _blit(canvas, board, RX, BY + 34)
         if not np.isnan(ox):
             a = mini.px((ox, 0))[0]
@@ -376,6 +428,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
         # ---------------- stats card ----------------
         sy0 = BY + 404 + 46
         _panel(canvas, RX, sy0, RW, BY + BH + 14 + small_h - sy0, "MATCH STATS  ·  this clip", texts)
+        ctrl_now = float(np.mean(ctrl_hist[-12:])) if ctrl_hist else 0.5
         team_km = {TEAM_A: 0.0, TEAM_B: 0.0}
         for k, tm in team_of.items():
             if tm in team_km and k in st.distance:
@@ -393,6 +446,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             ("Passes", str(pass_count[TEAM_A]), str(pass_count[TEAM_B])),
             ("Pressing actions", str(press_events[TEAM_A]), str(press_events[TEAM_B])),
             ("Distance (km)", f"{team_km[TEAM_A]:.2f}", f"{team_km[TEAM_B]:.2f}"),
+            ("Space controlled", f"{round(100 * ctrl_now)}%", f"{100 - round(100 * ctrl_now)}%"),
         ]
         yy = bar_y + 26
         for name, va, vb in rows_txt:
@@ -401,7 +455,7 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             texts.append((RX + RW - 96, yy, vb, F_BIG, WHITE))
             yy += 38
         texts.append((RX + 16, yy + 4, "Top speed (km/h)", F_H, GOLD))
-        leaders = sorted(((v, k) for k, v in top_speed.items() if team_of.get(k, OTHER) != OTHER), reverse=True)[:4]
+        leaders = sorted(((v, k) for k, v in top_speed.items() if team_of.get(k, OTHER) != OTHER), reverse=True)[:3]
         yy += 30
         for v, k in leaders:
             cv2.circle(canvas, (RX + 24, yy + 10), 6, tcol[team_of[k]], -1, cv2.LINE_AA)
@@ -410,15 +464,16 @@ def render(video_path: str, st: GameState, out_path: str, title_note: str = "", 
             texts.append((RX + 110, yy, f"{v:4.1f} km/h", F_B, WHITE))
             texts.append((RX + 250, yy, f"{dist:5.0f} m covered", F_B, MUTED))
             yy += 24
-        yy = BY + BH + 14 + small_h - 92
+        yy = BY + BH + 14 + small_h - 96
         cv2.line(canvas, (RX + 16, yy - 8), (RX + RW - 16, yy - 8), PANEL_EDGE, 1)
-        legend = [(GOLD, "gold ring / marker: ball carrier"),
+        legend = [(hcol[TEAM_A], "board tint: team that reaches each zone first"),
+                  (GOLD, "gold ring / marker: ball carrier"),
                   (GARNET, "red links: opponents pressing within 5 m"),
                   (GOLD, "dashed gold line: offside line (second-last defender)")]
         for col, txt in legend:
             cv2.circle(canvas, (RX + 24, yy + 9), 5, col, -1, cv2.LINE_AA)
             texts.append((RX + 38, yy, txt, F_B, MUTED))
-            yy += 24
+            yy += 22
 
         # ---------------- bottom panels ----------------
         py0 = BY + BH + 14
